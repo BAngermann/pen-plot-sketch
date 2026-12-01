@@ -11,7 +11,7 @@ sys.path.insert(0, str(_REPO))
 sys.path.insert(0, str(_HERE))
 from penfill import (FillSpec, GLYPH_TYPES, GRID_TYPES, PATTERN_NAMES,
                      draw_geometry, install_swatches, load_pens)
-from isometric import face_type_resolver, render_voxels
+from isometric import render_voxels
 import golife
 
 PENS = load_pens(_REPO / "pens")
@@ -20,9 +20,11 @@ COLOR_CHOICES = ["none"] + PEN_NAMES
 FILL_CHOICES = ["none"] + PATTERN_NAMES      # "none" -> outline only for that face
 install_swatches(PENS)
 
-# One layer per visible face kind, outline on top.
+# "facing" mode: one layer per visible face kind (outline on layer 4).  "age"
+# mode: one layer per palette colour (1..n); its outline goes on layer n+1.
 LAYER = {"top": 1, "right": 2, "left": 3}
 OUTLINE_LAYER = 4
+N_AGE_COLORS = 16
 
 
 
@@ -81,6 +83,34 @@ class GameOfLifeSketch(vsketch.SketchClass):
     panel_time_step = vsketch.Param(0)   # generations added to time_offset per panel
     panel_seed_step = vsketch.Param(0)   # seed increment per panel (random soup)
 
+    # ── Colour mode ─────────────────────────────────────────────────────────────
+    # "facing": colour by face (top/right/left_color below).
+    # "age": colour each voxel by its age = the number of consecutive generations
+    # the cell has been alive, counting the current one (newborn = 1, survived
+    # once = 2, ...).  Age k uses palette colour k; the palette is age_color_1..
+    # up to the first "none".  Ages beyond the palette length are clamped to the
+    # last colour ("clamp") or wrap around ("mod").  The per-facing pattern/
+    # spacing/angle still apply, so the facings stay distinguishable.
+    color_mode = vsketch.Param("facing", choices=["facing", "age"])
+    age_overflow = vsketch.Param("clamp", choices=["clamp", "mod"])
+    age_color_1 = vsketch.Param("Black 24", choices=COLOR_CHOICES)
+    age_color_2 = vsketch.Param(next((n for n in PEN_NAMES if n != "Black 24"), "Black 24"),
+                                choices=COLOR_CHOICES)
+    age_color_3 = vsketch.Param("none", choices=COLOR_CHOICES)
+    age_color_4 = vsketch.Param("none", choices=COLOR_CHOICES)
+    age_color_5 = vsketch.Param("none", choices=COLOR_CHOICES)
+    age_color_6 = vsketch.Param("none", choices=COLOR_CHOICES)
+    age_color_7 = vsketch.Param("none", choices=COLOR_CHOICES)
+    age_color_8 = vsketch.Param("none", choices=COLOR_CHOICES)
+    age_color_9 = vsketch.Param("none", choices=COLOR_CHOICES)
+    age_color_10 = vsketch.Param("none", choices=COLOR_CHOICES)
+    age_color_11 = vsketch.Param("none", choices=COLOR_CHOICES)
+    age_color_12 = vsketch.Param("none", choices=COLOR_CHOICES)
+    age_color_13 = vsketch.Param("none", choices=COLOR_CHOICES)
+    age_color_14 = vsketch.Param("none", choices=COLOR_CHOICES)
+    age_color_15 = vsketch.Param("none", choices=COLOR_CHOICES)
+    age_color_16 = vsketch.Param("none", choices=COLOR_CHOICES)
+
     # ── Fill: one pattern + colour + angle per facing ───────────────────────────
     top_pattern = vsketch.Param("hatch", choices=FILL_CHOICES)
     right_pattern = vsketch.Param("hatch", choices=FILL_CHOICES)
@@ -100,6 +130,9 @@ class GameOfLifeSketch(vsketch.SketchClass):
     left_color = vsketch.Param("Black 24", choices=COLOR_CHOICES)
     draw_outline = vsketch.Param(False)
     outline_color = vsketch.Param("none", choices=COLOR_CHOICES)   # "none" -> black
+    # age mode only: draw each outline on its cell's age-colour layer (so in that
+    # pen/colour) instead of the shared outline layer / outline_color.
+    outline_by_age = vsketch.Param(False)
 
     # ── helpers ─────────────────────────────────────────────────────────────────
     def _initial_cells(self, vsk: vsketch.Vsketch):
@@ -121,6 +154,16 @@ class GameOfLifeSketch(vsketch.SketchClass):
                         dict(grid=self.grid_type, spacing=spacing,
                              size=spacing * self.size_ratio,
                              glyph=self.glyph_type, angle=angle))
+
+    def _age_palette(self):
+        """Age-colour pen names, truncated at the first "none" (at least one)."""
+        names = []
+        for i in range(1, N_AGE_COLORS + 1):
+            c = getattr(self, f"age_color_{i}")
+            if c == "none":
+                break
+            names.append(c)
+        return names or [PEN_NAMES[0] if PEN_NAMES else "none"]
 
     def _hex(self, name: str) -> str:
         return "black" if name == "none" else PENS.get(name, "black")
@@ -148,19 +191,24 @@ class GameOfLifeSketch(vsketch.SketchClass):
         px_per_cm = vp.convert_length("1cm")
         page_w, page_h = vsk.width / px_per_cm, vsk.height / px_per_cm
 
-        resolver = face_type_resolver({
-            "top": self._spec(self.top_pattern, LAYER["top"],
-                              self.top_spacing, self.top_angle),
-            "right": self._spec(self.right_pattern, LAYER["right"],
-                                self.right_spacing, self.right_angle),
-            "left": self._spec(self.left_pattern, LAYER["left"],
-                               self.left_spacing, self.left_angle),
-        })
+        age_mode = self.color_mode == "age"
+        palette = self._age_palette()
+        n = len(palette)
+        clamp = self.age_overflow == "clamp"
+        # Palette layer (1..n) for a cell of the given age.
+        layer_of = lambda age: (min(age - 1, n - 1) if clamp else (age - 1) % n) + 1
+        faces = {"top": (self.top_pattern, self.top_spacing, self.top_angle),
+                 "right": (self.right_pattern, self.right_spacing, self.right_angle),
+                 "left": (self.left_pattern, self.left_spacing, self.left_angle)}
+        facing_specs = {k: self._spec(v[0], LAYER[k], *v[1:]) for k, v in faces.items()}
+        age_specs = {(layer, k): self._spec(v[0], layer, *v[1:])
+                     for layer in range(1, n + 1) for k, v in faces.items()}
+        age_outline_layer = n + 1
         base_seed = vsk.random_seed           # the GUI seed
         for k, (px, py, pw, ph) in enumerate(self._panel_rects(page_w, page_h)):
             # Panel k: reseed (panel 0 reproduces the plain GUI-seeded soup).
             vsk.randomSeed(base_seed + k * self.panel_seed_step)
-            occupied = golife.build_volume(
+            voxels = golife.build_voxels(
                 self._initial_cells(vsk),
                 cell_x=self.offset_x, cell_y=self.offset_y,
                 width=self.box_width, height=self.box_height,
@@ -169,8 +217,21 @@ class GameOfLifeSketch(vsketch.SketchClass):
                 time_axis=self.time_axis,
                 decreasing=self.time_direction == "decreasing",
                 swap_cells=self.swap_cell_axes, rule=self.rule)
-            geom = render_voxels(occupied, resolver, scale=self.voxel_size,
-                                 outline_layer=OUTLINE_LAYER if self.draw_outline else None)
+            if age_mode:
+                # Voxel colour comes from box.key; group_key stops coplanar
+                # merging across cells that map to different palette colours.
+                resolver = lambda box, kind, v=voxels: age_specs[(layer_of(v[box.key]), kind)]
+                group_key = lambda box, kind, v=voxels: layer_of(v[box.key])
+            else:
+                resolver = lambda box, kind: facing_specs[kind]
+                group_key = None
+            outline = (age_outline_layer if age_mode else OUTLINE_LAYER) \
+                if self.draw_outline else None
+            if outline and age_mode and self.outline_by_age:
+                outline = lambda box, kind, v=voxels: layer_of(v[box.key])
+            geom = render_voxels(set(voxels), resolver, scale=self.voxel_size,
+                                 outline_layer=outline,
+                                 group_key=group_key)
             pts = [p for prim in geom for p in prim[2]]
             if not pts:
                 continue
@@ -187,11 +248,16 @@ class GameOfLifeSketch(vsketch.SketchClass):
             draw_geometry(vsk, geom)
             vsk.popMatrix()
 
-        parts = [f"color --layer {LAYER['top']} {self._hex(self.top_color)}",
-                 f"color --layer {LAYER['right']} {self._hex(self.right_color)}",
-                 f"color --layer {LAYER['left']} {self._hex(self.left_color)}"]
-        if self.draw_outline:
-            parts.append(f"color --layer {OUTLINE_LAYER} {self._hex(self.outline_color)}")
+        if age_mode:
+            parts = [f"color --layer {i + 1} {self._hex(c)}" for i, c in enumerate(palette)]
+            outline_layer = age_outline_layer
+        else:
+            parts = [f"color --layer {LAYER['top']} {self._hex(self.top_color)}",
+                     f"color --layer {LAYER['right']} {self._hex(self.right_color)}",
+                     f"color --layer {LAYER['left']} {self._hex(self.left_color)}"]
+            outline_layer = OUTLINE_LAYER
+        if self.draw_outline and not (age_mode and self.outline_by_age):
+            parts.append(f"color --layer {outline_layer} {self._hex(self.outline_color)}")
         vsk.vpype(" ".join(parts))
 
     def finalize(self, vsk: vsketch.Vsketch) -> None:

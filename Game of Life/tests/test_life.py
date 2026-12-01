@@ -36,6 +36,23 @@ def test_31p8h4v0_spaceship():
     assert g[8] == frozenset((x - 4, y) for x, y in c)       # c/2, toward -x
 
 
+def test_ages():
+    blinker = frozenset({(-1, 0), (0, 0), (1, 0)})
+    kw = dict(cell_x=-2, cell_y=-2, width=5, height=5, t_start=0, duration=4,
+              decreasing=False)
+    v = golife.build_voxels(blinker, **kw)       # z = generation
+    # Gen 0: everything is age 1.  Centre cell lives throughout: ages 1,2,3,4.
+    assert [v[(2, 2, z)] for z in range(4)] == [1, 2, 3, 4]
+    # An end cell of the horizontal phase dies in gen 1 and is reborn in gen 2.
+    assert v[(1, 2, 0)] == 1 and (1, 2, 1) not in v and v[(1, 2, 2)] == 1
+    assert v[(2, 1, 1)] == 1 and v[(2, 1, 3)] == 1
+    # A window starting mid-run still reports true ages.
+    late = golife.build_voxels(blinker, cell_x=-2, cell_y=-2, width=5, height=5,
+                               t_start=3, duration=1)
+    assert late[(2, 2, 0)] == 4
+    assert golife.build_volume(blinker, **kw) == set(v)
+
+
 def test_highlife():
     # 6 live neighbours around (0,0): born in highlife, not in life
     ring = frozenset({(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1)})
@@ -44,4 +61,4 @@ def test_highlife():
 
 
 if __name__ == "__main__":
-    test_blinker_and_glider(); test_volume_direction_and_window(); test_highlife(); test_31p8h4v0_spaceship(); print("ok")
+    test_blinker_and_glider(); test_volume_direction_and_window(); test_ages(); test_highlife(); test_31p8h4v0_spaceship(); print("ok")

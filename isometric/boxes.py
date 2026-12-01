@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Callable, Dict, Hashable, Iterable, List, Optional, Tuple
+from typing import Callable, Dict, Hashable, Iterable, List, Optional, Tuple, Union
 
 from shapely.geometry import Polygon
 from shapely.ops import unary_union
@@ -187,14 +187,23 @@ def _zbuffer(faces: Iterable[FaceTask]) -> Tuple[Dict[Cell, Tuple[int, Hashable]
     return zbuf, group_meta
 
 
+GroupKey = Callable[["Box", FaceKind], Hashable]
+# An outline layer: a fixed layer, or ``(box, kind) -> layer | None`` evaluated
+# per merged region (with the resolver's representative box), or None for none.
+OutlineLayer = Union[None, int, Callable[["Box", FaceKind], Optional[int]]]
+
+
 def _assemble(faces: Iterable[FaceTask], fill_for: Optional[FillResolver],
-              scale: float, outline_layer: Optional[int],
-              merge_coplanar: bool) -> Geometry:
+              scale: float, outline_layer: OutlineLayer,
+              merge_coplanar: bool,
+              group_key: Optional[GroupKey] = None) -> Geometry:
     """Z-buffer the faces, reconstruct visible regions, fill and outline them.
 
     When ``merge_coplanar`` is true (the default), visible cells are regrouped by
     plane (kind + plane coordinate), so adjacent coplanar same-direction faces
     merge into one region and the boundaries between them are not drawn.
+    ``group_key(box, kind)``, if given, additionally splits those regions: faces
+    only merge when their keys are equal (e.g. to colour voxels individually).
     """
     zbuf, group_meta = _zbuffer(faces)
 
@@ -202,7 +211,12 @@ def _assemble(faces: Iterable[FaceTask], fill_for: Optional[FillResolver],
     group_box: Dict[Hashable, Tuple[Box, FaceKind]] = {}
     for cell, (_depth, gid) in zbuf.items():
         box, kind = group_meta[gid]
-        key = _plane_key(box, kind) if merge_coplanar else gid
+        if merge_coplanar:
+            key = _plane_key(box, kind)
+            if group_key is not None:
+                key = (key, group_key(box, kind))
+        else:
+            key = gid
         cells_by_group[key].append(cell)
         group_box.setdefault(key, (box, kind))
 
@@ -214,18 +228,20 @@ def _assemble(faces: Iterable[FaceTask], fill_for: Optional[FillResolver],
         for poly in _polygons(region):
             if spec is not None:
                 geom += fill_polygon(poly, spec)
-            if outline_layer is not None:
-                geom += _outline(poly, outline_layer)
+            layer = outline_layer(box, kind) if callable(outline_layer) else outline_layer
+            if layer is not None:
+                geom += _outline(poly, layer)
     return geom
 
 
 def render_boxes(boxes: List[Box], fill_for: Optional[FillResolver] = None, *,
-                 scale: float = 1.0, outline_layer: Optional[int] = None,
-                 merge_coplanar: bool = True) -> Geometry:
+                 scale: float = 1.0, outline_layer: OutlineLayer = None,
+                 merge_coplanar: bool = True,
+                 group_key: Optional[GroupKey] = None) -> Geometry:
     """Render a collection of integer-grid boxes in isometric with HSR.
 
     ``fill_for(box, kind) -> FillSpec | None`` resolves the fill per face;
-    ``box.fills[kind]`` overrides it.  ``outline_layer`` (if given) draws the
+    ``box.fills[kind]`` overrides it.  ``outline_layer`` (an int, or a ``(box, kind) -> layer`` callable) draws the
     visible silhouette / hidden-line edges on that layer.  With
     ``merge_coplanar`` (default), adjacent coplanar same-direction faces merge so
     the boundary between them is not drawn.
@@ -234,20 +250,24 @@ def render_boxes(boxes: List[Box], fill_for: Optional[FillResolver] = None, *,
         for bi, box in enumerate(boxes):
             for kind, quad in _unit_faces(box):
                 yield (bi, kind), box, kind, quad
-    return _assemble(faces(), fill_for, scale, outline_layer, merge_coplanar)
+    return _assemble(faces(), fill_for, scale, outline_layer, merge_coplanar,
+                     group_key)
 
 
 def render_voxels(occupied: Iterable[Tuple[int, int, int]],
                   fill_for: Optional[FillResolver] = None, *,
-                  scale: float = 1.0, outline_layer: Optional[int] = None,
-                  merge_coplanar: bool = True) -> Geometry:
+                  scale: float = 1.0, outline_layer: OutlineLayer = None,
+                  merge_coplanar: bool = True,
+                  group_key: Optional[GroupKey] = None) -> Geometry:
     """Render a set of unit voxels, culling faces shared with a neighbour.
 
     The resolver receives a synthesised unit :class:`Box` per voxel whose
     ``key`` is the ``(x, y, z)`` tuple, so fills can vary by position/height.
     With ``merge_coplanar`` (default), adjacent coplanar same-direction faces
     merge so the boundary between them is not drawn (and the resolver is called
-    with one representative voxel for the merged region).
+    with one representative voxel for the merged region).  ``group_key(box,
+    kind)`` restricts merging to faces with equal keys, so per-voxel properties
+    (see the resolver's ``box.key``) survive the merge.
     """
     occ = occupied if isinstance(occupied, (set, frozenset)) else set(occupied)
 
@@ -266,4 +286,5 @@ def render_voxels(occupied: Iterable[Tuple[int, int, int]],
                 yield ((x, y, z), "left"), box, "left", [
                     (x, y + 1, z), (x + 1, y + 1, z),
                     (x + 1, y + 1, z + 1), (x, y + 1, z + 1)]
-    return _assemble(faces(), fill_for, scale, outline_layer, merge_coplanar)
+    return _assemble(faces(), fill_for, scale, outline_layer, merge_coplanar,
+                     group_key)

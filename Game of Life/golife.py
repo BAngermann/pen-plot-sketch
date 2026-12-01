@@ -103,12 +103,17 @@ _CELL_AXES = {"z": ("x", "y"), "x": ("y", "z"), "y": ("z", "x")}
 _AXIS_INDEX = {"x": 0, "y": 1, "z": 2}
 
 
-def build_volume(initial: Cells, *, cell_x: int, cell_y: int, width: int,
+def build_voxels(initial: Cells, *, cell_x: int, cell_y: int, width: int,
                  height: int, t_start: int, duration: int, time_axis: str = "z",
                  decreasing: bool = True, swap_cells: bool = False,
-                 rule: str = "life") -> Set[Tuple[int, int, int]]:
+                 rule: str = "life") -> Dict[Tuple[int, int, int], int]:
     """Voxels for the render window ``[cell_x, cell_x+width) x [cell_y, ...) x
-    generations [t_start, t_start+duration)``.
+    generations [t_start, t_start+duration)``, each mapped to its **age**: the
+    number of consecutive generations (counting the current one) the cell has
+    been alive.  A newborn has age 1, a cell that survived one step age 2, and
+    so on; a cell that dies and is later reborn starts again at 1.  Ages count
+    from generation 0 (the initial cells are age 1 there), including for a
+    window that starts later (``t_start``), so ages stay correct mid-run.
 
     ``decreasing`` -> generation ``t_start`` sits at the *high* end of the time
     axis and time runs toward lower coordinates (for ``z``: starts at the top,
@@ -120,13 +125,23 @@ def build_volume(initial: Cells, *, cell_x: int, cell_y: int, width: int,
     if swap_cells:
         u_ax, v_ax = v_ax, u_ax
     iu, iv, it = _AXIS_INDEX[u_ax], _AXIS_INDEX[v_ax], _AXIS_INDEX[time_axis]
-    out: Set[Tuple[int, int, int]] = set()
-    for s in range(duration):
+    out: Dict[Tuple[int, int, int], int] = {}
+    ages: Dict[Cell, int] = {}
+    for g in range(t_start + duration):
+        ages = {c: ages.get(c, 0) + 1 for c in gens[g]}   # dead last step -> 1
+        if g < t_start:
+            continue
+        s = g - t_start
         w = duration - 1 - s if decreasing else s
-        for cx, cy in gens[t_start + s]:
-            u, v = cx - cell_x, cy - cell_y
+        for cell in ages:
+            u, v = cell[0] - cell_x, cell[1] - cell_y
             if 0 <= u < width and 0 <= v < height:
                 p = [0, 0, 0]
                 p[iu], p[iv], p[it] = u, v, w
-                out.add(tuple(p))
+                out[tuple(p)] = ages[cell]
     return out
+
+
+def build_volume(initial: Cells, **kw) -> Set[Tuple[int, int, int]]:
+    """Just the occupied voxels of :func:`build_voxels` (same arguments)."""
+    return set(build_voxels(initial, **kw))

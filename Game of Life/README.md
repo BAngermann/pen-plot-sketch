@@ -129,6 +129,41 @@ organised per pen, not per panel.
 
 With a single panel and no margins the drawing is simply centred on the page.
 
+## Colour mode
+
+`color_mode` chooses what the colour (= plotter layer) depends on:
+
+- `facing` (default): colour by face — `top_color`, `right_color`, `left_color` on
+  layers 1/2/3.
+- `age`: colour each voxel by its **age**, the number of consecutive generations
+  the cell has been alive, counting the current one: a newborn is age 1, a cell
+  that survived one step is age 2, and so on. A cell that dies and is later
+  reborn starts again at 1. Ages count from generation 0 (initial cells are age
+  1 there), also when the window starts later (`time_offset` > 0), so ages are
+  true ages, not "age within the window".
+
+**Palette.** `age_color_1` … `age_color_16` are the colours for age 1, 2, …; the
+palette ends at the first `none` (at least one colour is always used). Layer *k*
+carries palette colour *k*. For a cell older than the palette, `age_overflow`
+decides:
+
+- `clamp` — use the last palette colour (all ages ≥ n share it);
+- `mod` — wrap around: age *a* uses colour `((a − 1) mod n) + 1`.
+
+With two colours and `clamp` this is the old born / survived colouring (age 1 =
+born, age ≥ 2 = survived). Under `highlife` ages work the same; B3 and B6 births
+are both age 1.
+
+In `age` mode the per-facing `*_pattern`, `*_spacing` and `*_angle` still apply,
+so the three facings remain distinguishable by hatching. Coplanar faces only
+merge with neighbours of the same palette colour (so with `clamp`, ages beyond
+the palette merge; with different colours they stay separate regions with their
+own outline, if `draw_outline` is on). By default the outline is on layer *n* + 1
+(`outline_color`); with `outline_by_age` (age mode only, needs `draw_outline`)
+each region's outline is instead drawn on its own colour's layer, so it plots in
+that colour's pen and the extra layer is unused. `*_color` is ignored in `age`
+mode and `age_color_*`/`age_overflow` in `facing` mode.
+
 ## Fill, per facing
 
 For each of `top`, `right`, `left` there is a `*_pattern`, `*_spacing`, `*_angle`
@@ -144,7 +179,7 @@ them.
   so positive angles tilt clockwise. For `hatch` it is the line direction; for
   `glyph_grid` it rotates the grid. Defaults (top 0°, right 60°, left −60°) echo
   the isometric edge directions.
-- `*_color` — display colour only (a pen from [../pens](../pens), or `none` →
+- `*_color` — (`facing` mode) display colour only (a pen from [../pens](../pens), or `none` →
   black); it does not change the geometry.
 - `size_ratio`, `grid_type`, `glyph_type` — shared by all faces and used only when
   a face is `glyph_grid`: glyph size as a fraction of `*_spacing`, grid layout
@@ -152,7 +187,8 @@ them.
 - `draw_outline` / `outline_color` — draw the boundary of every visible face
   region (`none` colour → black).
 
-**Layers:** top = 1, right = 2, left = 3, outline = 4, so each facing can be
+**Layers:** in `facing` mode top = 1, right = 2, left = 3, outline = 4; in `age` mode
+palette colour *k* = layer *k* (1…n) and outline = n + 1 — so each colour can be
 plotted with its own pen.
 
 ## Files
@@ -160,6 +196,11 @@ plotted with its own pen.
 - `sketch_gameoflife.py` — the vsketch sketch (`vsk run`).
 - `golife.py` — simulation + window→voxel mapping (no vsketch dependency).
 - `tests/test_life.py` — headless checks (`python3 tests/test_life.py`).
+- `tests/test_presets.py` — every `config/*.json` preset must list **all**
+  parameters (vsketch leaves missing keys at the GUI's current value, so an
+  incomplete preset only loads correctly after a fresh start) and must draw.
+  Run with vsketch's Python; re-run it after adding a parameter and fill the gap
+  in the presets (or save them again from the GUI).
 
 All lengths other than `pen_width` are plain numbers (cells, generations, cm), not
 `unit="mm"`.
