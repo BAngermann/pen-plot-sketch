@@ -4,7 +4,7 @@ import vsketch
 class PenlayertestSketch(vsketch.SketchClass):
     # Sketch parameters:
     numberOfPens = vsketch.Param(4,min_value =1, max_value=9)
-    numberOfLines = vsketch.Param(1,min_value =1, max_value=9)
+    numberOfLines = vsketch.Param(1,min_value =1, max_value=20)
     penNames = vsketch.Param("Separate\nnames\nwith\nnewlines")
     penWidth = vsketch.Param(0.2,decimals=2)
      
