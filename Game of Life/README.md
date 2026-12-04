@@ -62,7 +62,7 @@ The window is half-open: it includes its min corner and excludes the far edge.
 | `box_time` | number of generations (slices) rendered |
 | `offset_x` | `cx` of the window's first column (min corner), may be negative |
 | `offset_y` | `cy` of the window's first row (min corner), may be negative |
-| `time_offset` | first rendered generation (≥ 0); generations before it are simulated but not drawn |
+| `time_offset` | first rendered generation; may be **negative** — generations before 0 are taken to be entirely dead, so those slices are empty (the initial state then appears `−time_offset` slices into the volume). Generations between 0 and it are simulated but not drawn |
 
 So the window covers `cx ∈ [offset_x, offset_x + box_width)`,
 `cy ∈ [offset_y, offset_y + box_height)` and generations
@@ -114,11 +114,27 @@ organised per pen, not per panel.
 
 - `margin_x`, `margin_y` — exterior page margin (cm); `gap_x`, `gap_y` — space
   between panels (cm). Margins/gaps that leave no room raise an error.
+- `panel_center` — what is centred in the panel: `box` (default) the full render
+  window's isometric silhouette (the projection of the box's eight corners), so
+  placement doesn't depend on which cells are alive — panels with different
+  `time_offset`s line up, and empty slices keep their space; or `drawing` the
+  bounding box of the lines actually drawn (the original behaviour, which
+  re-centres whenever the live cells change). With `panel_fit` this is also the
+  box that is scaled to the panel. The saved presets use `drawing`, so they plot
+  exactly as before.
 - `panel_fit` — scale each drawing uniformly to fill its panel (otherwise it is
   drawn at `voxel_size`, and may overflow a small panel). Fitting scales the
   hatching with the drawing.
+- `panel_crop` — crop each drawing to its panel rectangle. The drawing is placed
+  exactly as without cropping (centred, scaled by `panel_fit` if on) and then
+  whatever lies outside the panel is cut off, so overflowing drawings never
+  touch neighbouring panels or the margins. Strokes are clipped and solid fills
+  intersected; no frame is drawn along the cut (add one yourself with the
+  outline if needed). It has no visible effect with `panel_fit`, since a fitted
+  drawing already lies inside its panel.
 - `panel_time_step` — panel *k* starts at generation
-  `time_offset + k × panel_time_step` (clamped at 0), so successive panels show
+  `time_offset + k × panel_time_step` (which can go negative; those slices are
+  empty), so successive panels show
   consecutive stretches of the same evolution (set it to `box_time` for a
   seamless continuation).
 - `panel_seed_step` — panel *k* uses seed `seed + k × panel_seed_step`, where
@@ -128,6 +144,7 @@ organised per pen, not per panel.
   Panel 0 always uses the plain GUI seed.
 
 With a single panel and no margins the drawing is simply centred on the page.
+Note `panel_crop` (above) cuts to the panel rectangle after this placement.
 
 ## Colour mode
 
@@ -195,7 +212,7 @@ plotted with its own pen.
 
 - `sketch_gameoflife.py` — the vsketch sketch (`vsk run`).
 - `golife.py` — simulation + window→voxel mapping (no vsketch dependency).
-- `tests/test_life.py` — headless checks (`python3 tests/test_life.py`).
+- `tests/test_life.py` — headless checks (run with vsketch's Python, as the crop test needs shapely).
 - `tests/test_presets.py` — every `config/*.json` preset must list **all**
   parameters (vsketch leaves missing keys at the GUI's current value, so an
   incomplete preset only loads correctly after a fresh start) and must draw.

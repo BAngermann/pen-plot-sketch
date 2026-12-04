@@ -103,6 +103,20 @@ _CELL_AXES = {"z": ("x", "y"), "x": ("y", "z"), "y": ("z", "x")}
 _AXIS_INDEX = {"x": 0, "y": 1, "z": 2}
 
 
+def box_dims(width: int, height: int, duration: int, time_axis: str = "z",
+             swap_cells: bool = False) -> Tuple[int, int, int]:
+    """Extent ``(dx, dy, dz)`` in voxels of the full render window, i.e. where
+    each of width / height / duration lands for this axis choice (the same
+    mapping as :func:`build_voxels`, whether or not any cell is alive)."""
+    u_ax, v_ax = _CELL_AXES[time_axis]
+    if swap_cells:
+        u_ax, v_ax = v_ax, u_ax
+    d = [0, 0, 0]
+    d[_AXIS_INDEX[u_ax]], d[_AXIS_INDEX[v_ax]], d[_AXIS_INDEX[time_axis]] = \
+        width, height, duration
+    return d[0], d[1], d[2]
+
+
 def build_voxels(initial: Cells, *, cell_x: int, cell_y: int, width: int,
                  height: int, t_start: int, duration: int, time_axis: str = "z",
                  decreasing: bool = True, swap_cells: bool = False,
@@ -113,7 +127,8 @@ def build_voxels(initial: Cells, *, cell_x: int, cell_y: int, width: int,
     been alive.  A newborn has age 1, a cell that survived one step age 2, and
     so on; a cell that dies and is later reborn starts again at 1.  Ages count
     from generation 0 (the initial cells are age 1 there), including for a
-    window that starts later (``t_start``), so ages stay correct mid-run.
+    window that starts later (``t_start``), so ages stay correct mid-run.  ``t_start`` may be negative: every generation
+    before 0 is taken to be completely dead, so those slices are empty.
 
     ``decreasing`` -> generation ``t_start`` sits at the *high* end of the time
     axis and time runs toward lower coordinates (for ``z``: starts at the top,

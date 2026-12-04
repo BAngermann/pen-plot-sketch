@@ -2,6 +2,7 @@ import pathlib
 import sys
 
 import vpype as vp
+from shapely.geometry import box as shapely_box
 import vsketch
 
 # Make the repo-root `penfill` / `isometric` packages and this folder importable.
@@ -10,8 +11,8 @@ _REPO = _HERE.parent
 sys.path.insert(0, str(_REPO))
 sys.path.insert(0, str(_HERE))
 from penfill import (FillSpec, GLYPH_TYPES, GRID_TYPES, PATTERN_NAMES,
-                     draw_geometry, install_swatches, load_pens)
-from isometric import render_voxels
+                     crop_geometry, draw_geometry, install_swatches, load_pens)
+from isometric import project, render_voxels
 import golife
 
 PENS = load_pens(_REPO / "pens")
@@ -50,7 +51,9 @@ class GameOfLifeSketch(vsketch.SketchClass):
     # first rendered generation.  Negative cell offsets are allowed.
     offset_x = vsketch.Param(-30)
     offset_y = vsketch.Param(-30)
-    time_offset = vsketch.Param(0, min_value=0)
+    # May be negative: generations before 0 are taken to be entirely dead, so the
+    # slices before the initial state are empty.
+    time_offset = vsketch.Param(0)
 
     # ── Orientation ─────────────────────────────────────────────────────────────
     # time_axis: which voxel axis time runs along.  "decreasing" = generation 0 at
@@ -79,7 +82,16 @@ class GameOfLifeSketch(vsketch.SketchClass):
     margin_y = vsketch.Param(0.0, min_value=0.0, decimals=2)
     gap_x = vsketch.Param(0.0, min_value=0.0, decimals=2)
     gap_y = vsketch.Param(0.0, min_value=0.0, decimals=2)
+    # What is centred in (and, with panel_fit, scaled to) the panel: "box" = the
+    # full render window's isometric silhouette, so the placement doesn't depend
+    # on which cells happen to be alive (panels line up, empty slices keep their
+    # space); "drawing" = the bounding box of the lines actually drawn.
+    panel_center = vsketch.Param("box", choices=["box", "drawing"])
     panel_fit = vsketch.Param(False)     # scale each drawing to fill its panel
+    # Crop each drawing to its panel rectangle (whatever overflows is cut off, so
+    # neighbouring panels never overlap).  Composition is unchanged: the drawing
+    # is placed first, then cut.  A no-op with panel_fit, which already fits.
+    panel_crop = vsketch.Param(False)
     panel_time_step = vsketch.Param(0)   # generations added to time_offset per panel
     panel_seed_step = vsketch.Param(0)   # seed increment per panel (random soup)
 
@@ -212,7 +224,7 @@ class GameOfLifeSketch(vsketch.SketchClass):
                 self._initial_cells(vsk),
                 cell_x=self.offset_x, cell_y=self.offset_y,
                 width=self.box_width, height=self.box_height,
-                t_start=max(0, self.time_offset + k * self.panel_time_step),
+                t_start=self.time_offset + k * self.panel_time_step,
                 duration=self.box_time,
                 time_axis=self.time_axis,
                 decreasing=self.time_direction == "decreasing",
@@ -235,11 +247,23 @@ class GameOfLifeSketch(vsketch.SketchClass):
             pts = [p for prim in geom for p in prim[2]]
             if not pts:
                 continue
+            if self.panel_center == "box":
+                dx, dy, dz = golife.box_dims(self.box_width, self.box_height,
+                                             self.box_time, self.time_axis,
+                                             self.swap_cell_axes)
+                pts = [project(x, y, z, self.voxel_size)
+                       for x in (0, dx) for y in (0, dy) for z in (0, dz)]
             x0, x1 = min(p[0] for p in pts), max(p[0] for p in pts)
             y0, y1 = min(p[1] for p in pts), max(p[1] for p in pts)
             fit = 1.0
             if self.panel_fit and x1 > x0 and y1 > y0:
                 fit = min(pw / (x1 - x0), ph / (y1 - y0))
+            if self.panel_crop:
+                # The panel rectangle expressed in the drawing's own coordinates
+                # (it is centred on the drawing's bbox centre, at 1/fit scale).
+                cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+                hw, hh = pw / fit / 2, ph / fit / 2
+                geom = crop_geometry(geom, shapely_box(cx - hw, cy - hh, cx + hw, cy + hh))
             # Centre the (optionally scaled) drawing's bounding box in its panel.
             vsk.pushMatrix()
             vsk.translate(px + pw / 2, py + ph / 2)

@@ -1,4 +1,5 @@
-"""Headless checks: python tests/test_life.py"""
+"""Headless checks. Run with vsketch's Python (needs shapely for the crop test):
+    ~/.local/pipx/venvs/vsketch/bin/python tests/test_life.py"""
 import pathlib, sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import golife
@@ -53,6 +54,57 @@ def test_ages():
     assert golife.build_volume(blinker, **kw) == set(v)
 
 
+def test_crop_geometry():
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+    from shapely.geometry import box
+    from penfill import crop_geometry
+    region = box(0, 0, 10, 10)
+    geom = [("S", 1, [(-5, 5), (15, 5)], False),                 # crosses both sides
+            ("S", 2, [(1, 1), (2, 1), (2, 2)], True),             # inside: untouched
+            ("S", 3, [(20, 20), (30, 30)], False),                # outside: dropped
+            ("F", 4, [(5, 5), (15, 5), (15, 15), (5, 15)], [])]   # overlaps a corner
+    out = crop_geometry(geom, region)
+    assert ("S", 1, [(0.0, 5.0), (10.0, 5.0)], False) in out
+    assert ("S", 2, [(1, 1), (2, 1), (2, 2)], True) in out
+    assert not [p for p in out if p[1] == 3]
+    (fill,) = [p for p in out if p[0] == "F"]
+    assert fill[1] == 4 and max(x for x, _ in fill[2]) == 10 and max(y for _, y in fill[2]) == 10
+
+
+def test_negative_time_offset():
+    lone = frozenset({(0, 0)})                    # alive in gen 0 only
+    kw = dict(cell_x=-1, cell_y=-1, width=3, height=3, duration=4,
+              decreasing=False)
+    # window = generations -2..1 -> slice index = generation + 2
+    assert golife.build_voxels(lone, t_start=-2, **kw) == {(1, 1, 2): 1}
+    # window entirely before the start is empty
+    assert golife.build_voxels(lone, t_start=-10, **kw) == {}
+    # decreasing: later generations sit at lower coordinates (gen 0 -> w = 3 - 2)
+    assert golife.build_voxels(lone, t_start=-2, **{**kw, "decreasing": True}) == {(1, 1, 1): 1}
+    # ages are unaffected by the shift
+    blinker = frozenset({(-1, 0), (0, 0), (1, 0)})
+    a = golife.build_voxels(blinker, t_start=-2, **kw)
+    assert a[(1, 1, 2)] == 1 and a[(1, 1, 3)] == 2
+
+
+def test_box_dims():
+    # width -> first cell axis, height -> second, duration -> time axis
+    assert golife.box_dims(3, 4, 5, "z") == (3, 4, 5)
+    assert golife.box_dims(3, 4, 5, "x") == (5, 3, 4)     # (u, v) = (y, z)
+    assert golife.box_dims(3, 4, 5, "y") == (4, 5, 3)     # (u, v) = (z, x)
+    assert golife.box_dims(3, 4, 5, "z", swap_cells=True) == (4, 3, 5)
+    # consistent with where build_voxels puts cells: every voxel lies in the box
+    blinker = frozenset({(-1, 0), (0, 0), (1, 0)})
+    for ax in "xyz":
+        for swap in (False, True):
+            dx, dy, dz = golife.box_dims(5, 4, 3, ax, swap)
+            v = golife.build_voxels(blinker, cell_x=-2, cell_y=-2, width=5,
+                                    height=4, t_start=0, duration=3,
+                                    time_axis=ax, swap_cells=swap)
+            assert v and all(0 <= x < dx and 0 <= y < dy and 0 <= z < dz
+                             for x, y, z in v)
+
+
 def test_highlife():
     # 6 live neighbours around (0,0): born in highlife, not in life
     ring = frozenset({(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1)})
@@ -61,4 +113,4 @@ def test_highlife():
 
 
 if __name__ == "__main__":
-    test_blinker_and_glider(); test_volume_direction_and_window(); test_ages(); test_highlife(); test_31p8h4v0_spaceship(); print("ok")
+    test_blinker_and_glider(); test_volume_direction_and_window(); test_ages(); test_crop_geometry(); test_negative_time_offset(); test_box_dims(); test_highlife(); test_31p8h4v0_spaceship(); print("ok")
