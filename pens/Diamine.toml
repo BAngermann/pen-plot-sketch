@@ -1,0 +1,24 @@
+# Diamine Forever (50 ml permanent pigment fountain pen ink).
+# Colours are NOMINAL: estimated from the swatch photos on diamineinks.co.uk
+# (median ink colour of each brush swatch, paper-relative). Widths are guesses.
+# Replace with measured values via: python -m colorcal update-pens --toml pens/Diamine.toml
+
+[pen_config.Diamine]
+layers = [
+    { layer_id = 1, name = "Diamine Forever Raven", color = "#25251f", pen_width = "0.50mm" },
+    { layer_id = 2, name = "Diamine Forever Blue Indigo", color = "#325c7b", pen_width = "0.50mm" },
+    { layer_id = 3, name = "Diamine Forever Smoky Mauve", color = "#876e76", pen_width = "0.50mm" },
+    { layer_id = 4, name = "Diamine Forever Skyline", color = "#047fb8", pen_width = "0.50mm" },
+    { layer_id = 5, name = "Diamine Forever Butterscotch", color = "#ad671c", pen_width = "0.50mm" },
+    { layer_id = 6, name = "Diamine Forever Aqua Surf", color = "#30a2a3", pen_width = "0.50mm" },
+    { layer_id = 7, name = "Diamine Forever Amazonia", color = "#10783e", pen_width = "0.50mm" },
+    { layer_id = 8, name = "Diamine Forever Red Ochre", color = "#9a5043", pen_width = "0.50mm" },
+    { layer_id = 9, name = "Diamine Forever Hot Magenta", color = "#dc3375", pen_width = "0.50mm" },
+    { layer_id = 10, name = "Diamine Forever Passion Flower", color = "#946db8", pen_width = "0.50mm" },
+    { layer_id = 11, name = "Diamine Forever Cherry Red", color = "#d14b59", pen_width = "0.50mm" },
+    { layer_id = 12, name = "Diamine Forever Solar Yellow", color = "#fed302", pen_width = "0.50mm" },
+    { layer_id = 13, name = "Diamine Forever Hyper Green", color = "#7eb404", pen_width = "0.50mm" },
+    { layer_id = 14, name = "Diamine Forever Honey Pot", color = "#f39905", pen_width = "0.50mm" },
+    { layer_id = 15, name = "Diamine Forever Tiger Lily", color = "#ec5833", pen_width = "0.50mm" },
+    { layer_id = 16, name = "Diamine Forever Coral Blaze", color = "#fd6653", pen_width = "0.50mm" },
+]

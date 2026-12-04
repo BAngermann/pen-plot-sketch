@@ -24,6 +24,7 @@ column links to a sample render collected in [`reference/`](reference/).
 | <a href="reference/tree-rings.svg"><img src="reference/tree-rings.svg" width="300"></a> | [tree-rings](tree-rings/) | whiskers (Rust) | Grows procedural tree-ring cross-sections via Perlin-modulated growth and relaxation, tiled across a squared dissection of the page. |
 | <a href="reference/Takagi.svg"><img src="reference/Takagi.svg" width="300"></a> | [Takagi](Takagi/) | vsketch | Draws the Takagi (blancmange) function and variants, one iteration per layer. |
 | <a href="reference/PenLayerTest.svg"><img src="reference/PenLayerTest.svg" width="300"></a> | [PenLayerTest](PenLayerTest/) | vsketch | Draws a grid of overlapping pen swatches to test how different pens (or colours) layer when plotted. |
+| | [ColorSwatch](ColorSwatch/) | vsketch | Calibration charts for pens and CMYK / extended-gamut overprints (hatch, crosshatch, stipple, squiggle, error-diffused dashes). Scans are read by `colorcal` to measure pen colours and widths and fit overprint models. |
 | | [Phonograph](Phonograph/) | — | Planned: plots derived from the physical geometry of a stereo record groove, driven by audio and invertible back to it. Seed piece is a groove cross-section ridgeline; subprojects cover brush-pen Z-modulation, dual-pen sum/difference overlay and specular highlights (design docs only, not yet implemented). |
 
 ## Libraries
@@ -31,7 +32,8 @@ column links to a sample render collected in [`reference/`](reference/).
 Shared modules used by the sketches above.
 
 - **[penfill](penfill/)** — Composable polygon fills for vsketch / vpype.
-  Patterns (solid, hatch, glyph grids) return a geometry IR instead of drawing
+  Patterns (solid, hatch, glyph grids) and density-controlled tone fills
+  (`penfill.tone`) return a geometry IR instead of drawing
   directly, so fills are cacheable and composable across layers/colours; also
   handles pen-config loading. Used by `boxes`, `isometric`,
   `modulo_multiplication`, `floorplan`, `Game of Life`, and `lovecraftian gasket`.
@@ -39,6 +41,10 @@ Shared modules used by the sketches above.
   with exact per-triangle hidden-surface removal and per-face `penfill` fills;
   every function returns the penfill geometry IR. Includes a vsketch testbed
   (`sketch_isobox.py`). Used by `floorplan` and `Game of Life`.
+- **[colorcal](colorcal/)** — Scan-based colour calibration: reads flatbed
+  scans of `ColorSwatch` charts (fiducials, homography, paper-relative Lab,
+  FWHM line widths), updates `pens/` and fits Yule–Nielsen Neugebauer overprint
+  models for colour separation. CLI: `python -m colorcal`.
 - **[tools](tools/)** — Standalone utilities. Currently
   `drawingbot_to_vpype.py`, which converts DrawingBot pen presets into
   vpype / penfill pen-config TOMLs.
@@ -52,7 +58,7 @@ Undocumented yet; noted here so they don't get lost.
 - **asemic-writing** — whiskers (Rust workspace: `asemic-core`, `glyph-editor`, `word-composer`) — generative asemic glyphs / writing.
 - **complex_dynamics** — whiskers (Rust) — complex-dynamics external/internal rays, laminations, and a PCF finder.
 - **grid** — Rust library — exhaustive squared-square dissection search (used by `tree-rings` for tiling).
-- **pens** — data — shared vpype / DrawingBot pen-config TOMLs consumed via `penfill.load_pens`.
+- **pens** — data — shared vpype / DrawingBot pen-config TOMLs consumed via `penfill.load_pens`; `pens/calibration/` holds measured data written by `colorcal`.
 
 ## Ideas
 

@@ -40,12 +40,14 @@ from .patterns import PATTERN_NAMES, PATTERNS
 from .pens import Pen, load_pen_config, load_pens
 from .rng import RandomLike, VskRandom
 from .swatches import install as install_swatches
+from .tone import TONE_METHODS, actual_coverage, render_tone
 
 __all__ = [
     "FillSpec", "fill_polygon", "sample_fill", "draw_geometry",
     "to_polygon", "rect_polygon", "VskRandom", "RandomLike",
     "Pen", "load_pens", "load_pen_config", "install_swatches",
     "PATTERN_NAMES", "GRID_TYPES", "GLYPH_TYPES",
+    "TONE_METHODS", "render_tone", "actual_coverage",
     "Geometry", "Primitive", "Pt",
 ]
 

@@ -92,6 +92,17 @@ draw_geometry(vsk, geom)
 
 Concave / holed regions work via `to_polygon(shell, holes=[...])`.
 
+## Tone fills
+
+`penfill.tone.render_tone(poly, method, coverage, params, layer)` renders a
+polygon at a *nominal ink coverage* (a float, or a field `c(x, y)`), given the
+pen `width`: `hatch`, `crosshatch`, `stipple`, `squiggle`, `ed_dash`
+(error-diffused dashed hatching, kernels `1d` / `fs` / `jjn`).
+`actual_coverage(method, c, params, w_actual)` re-derives the coverage for a
+measured pen width. These are what [ColorSwatch](../ColorSwatch/) charts and
+[colorcal](../colorcal/) calibrate. They are not registered in `PATTERNS`
+(their params are coverage-based, not spacing-based).
+
 ## Module layout
 
 - `geometry.py` — the primitive IR, Shapely clipping (`clip_polyline`,
@@ -104,6 +115,8 @@ Concave / holed regions work via `to_polygon(shell, holes=[...])`.
 - `pens.py` — load vpype pen-config TOML (`load_pens`, `load_pen_config`, `Pen`).
 - `swatches.py` — `install_swatches` adds colour swatches to vsketch's GUI
   dropdowns (a contained monkey-patch of `vsketch_cli`; GUI-only, no-ops headless).
+- `tone.py` — density-controlled fills (`render_tone`, `TONE_METHODS`,
+  `actual_coverage`, `ed_decide`).
 - `rng.py` — `RandomLike` protocol and the `VskRandom` adapter.
 - `__init__.py` — public API (`FillSpec`, `fill_polygon`, `sample_fill`,
   `draw_geometry`, …).
