@@ -107,6 +107,10 @@ class LsysSketch(vsketch.SketchClass):
     # Panel k's whole virtual page (drawing and anchor) is rotated about the
     # panel centre by k * panel_rotation_step degrees.
     panel_rotation_step = vsketch.Param(0.0, decimals=2)
+    # Panel k's drawing is scaled by panel_scale_step ** k (k = 0 first), about
+    # the drawing's centre or, with panel_anchor "start", about its anchor.
+    # Has no effect with panel_fit, which rescales to the panel anyway.
+    panel_scale_step = vsketch.Param(1.0, min_value=0.01, decimals=3)
 
     def draw(self, vsk: vsketch.Vsketch) -> None:
         # center=False disables vsketch's automatic centring; we place the
@@ -281,7 +285,9 @@ class LsysSketch(vsketch.SketchClass):
         # one-to-one across instances. With Fix_reference, instance 0 is drawn at
         # its nominal (un-jittered) values.
         instances = [
-            self._generate_segments(vsk, state, jitter=not (self.Fix_reference and i == 0))
+            self._generate_segments(
+                vsk, state, jitter=not (self.Fix_reference and i == 0),
+                scale=self.panel_scale_step ** (panel_index or 0))
             for i in range(self.instances)
         ]
 
@@ -360,17 +366,18 @@ class LsysSketch(vsketch.SketchClass):
                 instances = [self._transform(s, Rp, pc - Rp @ pc) for s in instances]
         return instances
 
-    def _generate_segments(self, vsk: vsketch.Vsketch, state, jitter=True):
+    def _generate_segments(self, vsk: vsketch.Vsketch, state, jitter=True, scale=1.0):
         """Walk the turtle over `state`, returning a list of
         ((x0,y0),(x1,y1),weight,color) line segments in cm (Scale folded into the
         root matrix; weight is the integer stroke weight, color the colour index).
-        When `jitter` is False the turtle uses exact nominal lengths/angles."""
+        `scale` multiplies Scale (per-panel scaling). When `jitter` is False
+        the turtle uses exact nominal lengths/angles."""
         return turtle_segments(
             state,
             draw=self.Draw,
             move=self.Move,
             turn_angle=self.TurnAngle,
-            length_scale=self.Scale,
+            length_scale=self.Scale * scale,
             transform_scale=self.TransformScale,
             angle_std=self.Angle__std_deviation,
             length_std=self.Length_std_deviation,
