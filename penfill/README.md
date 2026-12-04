@@ -43,6 +43,9 @@ depends on it.
   tracks grid spacing). Any key in `overrides` is passed through verbatim, so you
   can pin some parameters and randomise the rest. `rng` is anything `RandomLike`
   — `random.Random`, or `VskRandom(vsk)` to draw from vsketch's seeded stream.
+- **`crop_geometry(geom, region) -> Geometry`.** Crops finished geometry to a
+  Shapely polygon: strokes are clipped (no edge is added along the boundary),
+  filled polygons are intersected with it, layers are kept.
 - **`draw_geometry(vsk, geom)`.** Replays geometry onto a vsketch instance,
   sorted by layer so lower layers draw first (others stack on top).
 

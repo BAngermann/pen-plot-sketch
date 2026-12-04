@@ -32,7 +32,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .geometry import (Geometry, Primitive, Pt, clip_polyline, prep_poly,
+from .geometry import (Geometry, Primitive, Pt, clip_polyline, crop_geometry,
+                       prep_poly,
                        rect_polygon, to_polygon)
 from .glyphs import GLYPH_TYPES, glyph
 from .grids import GRID_TYPES, GRIDS
@@ -44,7 +45,7 @@ from .tone import TONE_METHODS, actual_coverage, render_tone
 
 __all__ = [
     "FillSpec", "fill_polygon", "sample_fill", "draw_geometry",
-    "to_polygon", "rect_polygon", "VskRandom", "RandomLike",
+    "to_polygon", "rect_polygon", "crop_geometry", "VskRandom", "RandomLike",
     "Pen", "load_pens", "load_pen_config", "install_swatches",
     "PATTERN_NAMES", "GRID_TYPES", "GLYPH_TYPES",
     "TONE_METHODS", "render_tone", "actual_coverage",

@@ -93,3 +93,34 @@ def fill_region(poly: Polygon, layer: int) -> Geometry:
     shell = list(poly.exterior.coords)
     holes = [list(ring.coords) for ring in poly.interiors]
     return [("F", layer, shell, holes)]
+
+
+def crop_geometry(geom: Geometry, region: Polygon) -> Geometry:
+    """Crop every primitive of ``geom`` to ``region`` (a Shapely polygon).
+
+    Strokes are clipped to the region (pieces that cross the boundary are
+    split, and a closed ring that is cut becomes open strokes — no edge is
+    added along the crop boundary); strokes wholly inside are returned
+    untouched, closed flag included.  Filled polygons are intersected with the
+    region (holes respected).  Layers are preserved.
+    """
+    region_prep = prep(region)
+    out: Geometry = []
+    for prim in geom:
+        if prim[0] == "S":
+            _, layer, pts, closed = prim
+            if len(pts) < 2:
+                continue
+            if region_prep.covers(LineString(list(pts) + ([pts[0]] if closed else []))):
+                out.append(prim)
+            else:
+                out.extend(clip_polyline(pts, region, layer, closed))
+        else:
+            _, layer, shell, holes = prim
+            clipped = to_polygon(shell, holes).intersection(region)
+            parts = [clipped] if clipped.geom_type == "Polygon" else [
+                g for g in getattr(clipped, "geoms", []) if g.geom_type == "Polygon"]
+            for poly in parts:
+                if not poly.is_empty:
+                    out.extend(fill_region(poly, layer))
+    return out
