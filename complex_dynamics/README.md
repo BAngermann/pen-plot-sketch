@@ -23,7 +23,6 @@ complex_dynamics/
 ├── parameters/
 │   ├── rays/*.json         presets for `rays`
 │   └── laminations/*.json  presets for `laminations`
-├── ray_check_reports/      output of `ray_check --sweep`
 └── pcf_finder/             Sage scripts (not part of the Rust build)
 ```
 
@@ -366,7 +365,7 @@ compares them against double-double instead.
 
 ```sh
 cargo run --release --bin ray_check -- --c -0.1226,0.7449 --den 1792
-cargo run --release --bin ray_check -- --sweep --out ray_check_reports/sweep_S64.jsonl
+cargo run --release --bin ray_check -- --sweep --out sweep_S64.jsonl
 cargo run --release --bin ray_check -- --sweep --only rabbit,eggbeater --s 128 --quick
 ```
 
@@ -384,8 +383,8 @@ cauliflower in and out of M, the 1/3 root and both sides of it, Siegel,
 Feigenbaum, seahorse valley, outside the 1/2 root, and Chebyshev c = −2, whose
 rays are known exactly.
 
-Results of `ray_check --sweep` (S = 64, A4 scale, tolerance 0.05 mm; full log in
-`ray_check_reports/sweep_S64.log`). Every case passes: all branch choices are
+Results of `ray_check --sweep` (S = 64, A4 scale, tolerance 0.05 mm). Every
+case passes: all branch choices are
 certified (or, for c ∉ M, accepted by the ratio test with rays into precritical
 points cut), every ray ends within 0.05 mm of its landing point, and nothing crosses.
 The last two columns are the old `riemann_iteration` method on the same rays.
