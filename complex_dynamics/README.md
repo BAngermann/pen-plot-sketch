@@ -235,7 +235,7 @@ changes.
     700 rays, traced and culled in 0.03 s.
 - **Colours.** External and interior rays are dark green, drawn at `line_width_mm` and `interior_line_width_mm`; level sets dark blue.
 
-Presets: `rabbit`, `airplane`, `dendrite`, `no_interior`.
+Presets: `rabbit`, `airplane`, `dendrite`, `no_interior`, `filled_rabbit` (density mode inside and out, with interior coverage culling).
 
 When testing, c = 0 gives the unit circle, c = −0.5 the main cardioid and
 c = −1 the basilica. The default c = i lies on the Mandelbrot boundary, so it
