@@ -1,5 +1,13 @@
 {
-  "denominator": 2048,
+  "denominator": 1792,
   "c_real": 0.0,
-  "c_imaginary": 1.0
+  "c_imaginary": 1.0000000000000002,
+  "draw_level_sets": true,
+  "only_closest_level_set": true,
+  "level_set_spacing": 100,
+  "level_set_refinement": 1,
+  "adaptive_refinement": true,
+  "adaptive_threshold": 0.0025,
+  "margin_x_cm": 1.0,
+  "margin_y_cm": 1.0
 }

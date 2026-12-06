@@ -2,5 +2,9 @@
   "misiurewicz_mode": true,
   "angle_num": 5,
   "angle_den": 12,
-  "depth": 12
+  "depth": 12,
+  "c_re": -1.543689012692076,
+  "c_im": 0.0,
+  "margin_x_cm": 1.0,
+  "margin_y_cm": 1.0
 }

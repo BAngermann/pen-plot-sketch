@@ -6,7 +6,16 @@
   "only_closest_level_set": true,
   "level_set_spacing": 10,
   "level_set_refinement": 1,
-  "draw_internal_rays": false,
   "adaptive_refinement": false,
-  "adaptive_threshold": 0.0025
+  "adaptive_threshold": 0.0025,
+  "samples_per_doubling": 64,
+  "end_tolerance_mm": 0.05,
+  "simplify_tolerance_mm": 0.005,
+  "double_double": false,
+  "density_mode": true,
+  "max_gap_mm": 0.5,
+  "min_sep_mm": 0.05,
+  "priority_angles": "1/7,2/7,4/7",
+  "margin_x_cm": 1.0,
+  "margin_y_cm": 1.0
 }

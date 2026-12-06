@@ -13,4 +13,5 @@ serde_json = "1.0.149"
 num-complex = "0.4"
 rayon = "1.10"
 anyhow = "1"
-
+xprec = "0.2"
+num-traits = "0.2"

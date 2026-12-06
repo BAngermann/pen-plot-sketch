@@ -1,3 +1,8 @@
+pub mod dd;
+pub mod exray;
+pub mod interior;
+pub mod leaf_image;
+
 use std::f64::consts::PI;
 use std::fs;
 use std::path::PathBuf;
@@ -19,15 +24,6 @@ pub struct CachedRay {
     pub angle: f64,
     pub points: Vec<RayPoint>,
     pub is_base: bool,
-}
-
-#[derive(Clone, Debug)]
-pub struct AttractingCycle {
-    pub points: Vec<Complex<f64>>,
-    pub period: usize,
-    pub multiplier: Complex<f64>,
-    pub is_super_attracting: bool,
-    pub alpha: Complex<f64>,
 }
 
 // ── Preset file utilities ─────────────────────────────────────────────────────
@@ -84,6 +80,37 @@ pub fn load_preset<T: DeserializeOwned>(binary: &str, name: &str) -> anyhow::Res
 
 // ── Drawing utilities ─────────────────────────────────────────────────────────
 
+/// Put the drawing origin (z = 0) at the centre of the page. Call before any other
+/// transform in `update`.
+pub fn origin_at_page_centre(sketch: &mut whiskers::prelude::Sketch) {
+    use whiskers::prelude::Transforms;
+    let (w, h) = (sketch.width(), sketch.height());
+    sketch.translate(w / 2.0, h / 2.0);
+}
+
+/// Crop everything drawn so far to the page minus the margins (cm; `margin_x` left and
+/// right, `margin_y` top and bottom). Uses vsvg's exact crop: line segments are cut at
+/// their intersection with the boundary, Bézier curves (arcs, circles) at the
+/// intersection parameter. Nothing is snapped to a sample point.
+///
+/// The margins are symmetric, so the runner's "Centered" layout (applied after
+/// `update`) keeps the cropped content inside them.
+pub fn crop_to_margins(sketch: &mut whiskers::prelude::Sketch, margin_x_cm: f64, margin_y_cm: f64) {
+    let (w, h) = (sketch.width(), sketch.height());
+    let mx = f64::from(margin_x_cm.max(0.0) * Unit::Cm).min(w / 2.0);
+    let my = f64::from(margin_y_cm.max(0.0) * Unit::Cm).min(h / 2.0);
+    let doc = sketch.document_mut();
+    doc.crop(mx, my, w - mx, h - my);
+    // cropping can leave paths with no segments
+    for layer in doc.layers.values_mut() {
+        layer.paths.retain(|p| p.data.elements().len() > 1);
+    }
+}
+
+// Legacy simplifier, still used for internal rays. Its error is unbounded: dropped
+// points can drift arbitrarily far from the kept chord. `ray_check` showed it alone
+// draws dozens of crossings in the presets. External rays use `exray::simplify_dp`.
+//
 // Simplify a polyline by removing redundant interior points. The first and last
 // points are always kept. An interior point is removed if either:
 //  - it is closer than `min_distance` to both its predecessor (last kept point)
@@ -162,6 +189,12 @@ pub fn continuous_sqrt(z: Complex<f64>, w: Complex<f64>) -> Complex<f64> {
     t
 }
 
+/// **Legacy.** Used only by `ray_check` as the baseline it compares against. `rays` uses
+/// the certified engine in [`exray`], and `laminations` uses [`leaf_image`]. This method picks branches by
+/// comparing with the forward orbit of a guess and has no guarantee of correctness.
+/// `ray_check` found NaN rays (basilica, `no_interior`) and ray ends up to several mm
+/// short of J on A4, because of the fixed stop at V = 1e-10.
+///
 /// Douady-Hubbard Pulling-Back Method for Computing External Rays
 ///
 /// This function implements the classic algorithm for tracing external rays of the Julia set
@@ -173,11 +206,15 @@ pub fn continuous_sqrt(z: Complex<f64>, w: Complex<f64>) -> Complex<f64> {
 /// The **Böttcher coordinate** φ(z) is a conformal map from the basin of infinity to the
 /// exterior of the unit disk that conjugates f(z) = z² + c to the doubling map w ↦ w²:
 ///
+/// ```text
 ///     φ(f(z)) = φ(z)²
+/// ```
 ///
 /// This map is normalized so that φ(z)/z → 1 as z → ∞, and it can be written as:
 ///
+/// ```text
 ///     φ(z) = lim_{n→∞} (f^n(z))^(1/2^n)
+/// ```
 ///
 /// The **potential** V(z) = log₂|φ(z)| measures how far a point is from the Julia set
 /// (the boundary of the filled Julia set K). Points with V(z) = V have |φ(z)| = 2^V.
@@ -190,7 +227,9 @@ pub fn continuous_sqrt(z: Complex<f64>, w: Complex<f64>) -> Complex<f64> {
 ///
 /// The key insight is that φ satisfies φ(f(z)) = φ(z)², which means:
 ///
+/// ```text
 ///     φ(z) = √(φ(f(z)) - c)    (choosing the continuous branch)
+/// ```
 ///
 /// Given an approximate position z on the ray at potential V and angle θ:
 ///
@@ -201,14 +240,18 @@ pub fn continuous_sqrt(z: Complex<f64>, w: Complex<f64>) -> Complex<f64> {
 ///
 /// 2. **Replace the endpoint** with the exact point on the equipotential:
 ///    For large |z|, φ(z) ≈ z, so we set:
+/// ```text
 ///        f^n(z) := 2^(V·2^n) · exp(2πi · θ · 2^n)
+/// ```
 ///    This is the exact Böttcher coordinate at potential V·2^n and angle θ·2^n.
 ///
 /// 3. **Pull back via square roots**: Apply the inverse of f iteratively:
+/// ```text
 ///        z_{n-1} := √(z_n - c)    (choosing the branch close to the original orbit)
 ///        z_{n-2} := √(z_{n-1} - c)
 ///        ...
 ///        z_0 := √(z_1 - c)
+/// ```
 ///    Each square root analytically continues φ^(-1), and choosing the branch closest to
 ///    the original forward orbit ensures we stay on the correct sheet of the Riemann surface.
 ///
@@ -309,344 +352,6 @@ pub fn draw_ray_iteration(
 ) -> Vec<RayPoint> {
     let angle = ang_num as f64 / ang_den as f64;
     draw_ray_iteration_f64(level, angle, c, escape_radius, min_potential)
-}
-
-// ── Attracting cycle detection ────────────────────────────────────────────────
-
-/// Find an attracting cycle for f(z) = z² + c by iterating the critical orbit.
-/// Returns None if c is outside the Mandelbrot set or on its boundary.
-pub fn find_attracting_cycle(c: Complex<f64>) -> Option<AttractingCycle> {
-    // Iterate the critical orbit to let it settle
-    let mut z = Complex::new(0.0, 0.0);
-    for _ in 0..2000 {
-        z = z * z + c;
-        if z.norm() > 1e10 {
-            return None;
-        }
-    }
-
-    // Detect period: find smallest p >= 1 such that f^p(z) ≈ z
-    let z_start = z;
-    let mut z_test = z_start;
-    let mut period = 0;
-    for p in 1..=256 {
-        z_test = z_test * z_test + c;
-        if (z_test - z_start).norm() < 1e-8 {
-            period = p;
-            break;
-        }
-    }
-    if period == 0 {
-        return None;
-    }
-
-    // Newton-refine the periodic point: solve f^p(z) = z
-    let mut z_curr = z_start;
-    for _ in 0..50 {
-        let mut w = z_curr;
-        let mut dw = Complex::new(1.0, 0.0);
-        for _ in 0..period {
-            dw = 2.0 * w * dw;
-            w = w * w + c;
-        }
-        let denom = dw - Complex::new(1.0, 0.0);
-        if denom.norm() < 1e-30 {
-            break;
-        }
-        let correction = (w - z_curr) / denom;
-        z_curr = z_curr - correction;
-        if correction.norm() < 1e-15 {
-            break;
-        }
-    }
-
-    // Collect cycle points
-    let mut points = Vec::with_capacity(period);
-    let mut z_pt = z_curr;
-    for _ in 0..period {
-        points.push(z_pt);
-        z_pt = z_pt * z_pt + c;
-    }
-
-    // Compute multiplier: λ = ∏ f'(z_i) = ∏ 2·z_i
-    let mut multiplier = Complex::new(1.0, 0.0);
-    for pt in &points {
-        multiplier = multiplier * (2.0 * pt);
-    }
-
-    if multiplier.norm() >= 1.0 {
-        return None;
-    }
-
-    let is_super_attracting = multiplier.norm() < 1e-10;
-
-    // For super-attracting case, compute α where g(z) ≈ α·z² near z=0
-    let alpha = if is_super_attracting {
-        let eps = Complex::new(1e-6, 0.0);
-        let mut w = eps;
-        for _ in 0..period {
-            w = w * w + c;
-        }
-        w / (eps * eps)
-    } else {
-        Complex::new(0.0, 0.0)
-    };
-
-    Some(AttractingCycle {
-        points,
-        period,
-        multiplier,
-        is_super_attracting,
-        alpha,
-    })
-}
-
-/// Determine which cycle point's basin z falls into.
-pub fn identify_basin(
-    z: Complex<f64>,
-    c: Complex<f64>,
-    cycle: &AttractingCycle,
-) -> Option<usize> {
-    let mut w = z;
-    for _ in 0..1000 {
-        w = w * w + c;
-        if w.norm() > 1e10 {
-            return None;
-        }
-    }
-    let mut best_idx = 0;
-    let mut best_dist = f64::MAX;
-    for (i, pt) in cycle.points.iter().enumerate() {
-        let d = (w - pt).norm();
-        if d < best_dist {
-            best_dist = d;
-            best_idx = i;
-        }
-    }
-    if best_dist < 0.01 {
-        Some(best_idx)
-    } else {
-        None
-    }
-}
-
-/// Compute the Königs coordinate ψ(z) for a point z in a basin.
-///
-/// Königs case: ψ(z) = lim (g^N(z) - z_attract) / λ^N
-/// Super-attracting case: start with u_N = α·g^N(z), pull back via continuous_sqrt.
-pub fn compute_koenigs(
-    z: Complex<f64>,
-    cycle: &AttractingCycle,
-    cycle_point_idx: usize,
-    c: Complex<f64>,
-) -> Option<Complex<f64>> {
-    let z_attract = cycle.points[cycle_point_idx];
-    let period = cycle.period;
-
-    if cycle.is_super_attracting {
-        // Adaptive iteration: stop when orbit is small enough, not a fixed count.
-        // A fixed count causes underflow for z near the boundary (e.g. c=0,
-        // z^{2^40} underflows to 0, losing all angle information).
-        let mut g_orbit = Vec::new();
-        let mut w = z;
-        g_orbit.push(w);
-        for _ in 0..200 {
-            for _ in 0..period {
-                w = w * w + c;
-            }
-            g_orbit.push(w);
-            if w.norm() > 1e10 {
-                return None;
-            }
-            if w.norm() < 1e-6 {
-                break;
-            }
-        }
-        let n_cycles = g_orbit.len() - 1;
-        if n_cycles == 0 || g_orbit[n_cycles].norm() >= 1e-6 {
-            return None;
-        }
-        // Start from far end: u_N = α · g^N(z)
-        let mut u = cycle.alpha * g_orbit[n_cycles];
-        // Pull back via continuous_sqrt using g-orbit as hints
-        for k in (1..=n_cycles).rev() {
-            let hint = cycle.alpha * g_orbit[k - 1];
-            u = continuous_sqrt(u, hint);
-        }
-        Some(u)
-    } else {
-        // Adaptive iteration: stop when orbit is close to z_attract
-        let mut w = z;
-        let mut lambda_n = Complex::new(1.0, 0.0);
-        for _ in 0..200 {
-            for _ in 0..period {
-                w = w * w + c;
-            }
-            lambda_n = lambda_n * cycle.multiplier;
-            if w.norm() > 1e10 {
-                return None;
-            }
-            if (w - z_attract).norm() < 1e-10 {
-                break;
-            }
-        }
-        if lambda_n.norm() < 1e-300 {
-            return None;
-        }
-        Some((w - z_attract) / lambda_n)
-    }
-}
-
-// ── Internal ray computation ──────────────────────────────────────────────────
-
-/// Internal analog of riemann_iteration: compute ψ⁻¹(w).
-///
-/// Forward iterates z under f until convergence to z_attract,
-/// replaces the endpoint with the exact Königs/Böttcher coordinate,
-/// then pulls back via continuous_sqrt.
-pub fn koenigs_iteration(
-    rho: f64,
-    theta: f64,
-    z: Complex<f64>,
-    c: Complex<f64>,
-    cycle: &AttractingCycle,
-    cycle_point_idx: usize,
-    small: f64,
-) -> Complex<f64> {
-    const LENGTH: usize = 16000;
-
-    let z_attract = cycle.points[cycle_point_idx];
-    let period = cycle.period;
-    let w_target = Complex::from_polar(rho, 2.0 * PI * theta);
-
-    let mut orbit = [Complex::new(0.0, 0.0); LENGTH];
-    let mut backward_orbit = [Complex::new(0.0, 0.0); LENGTH];
-
-    // Forward iterate under f until close to z_attract
-    orbit[0] = z;
-    let mut n: usize = 0;
-    let mut n_cycles: usize = 0;
-
-    for i in 0..(LENGTH - 1) {
-        orbit[i + 1] = orbit[i] * orbit[i] + c;
-        n = i + 1;
-
-        if n % period == 0 && (orbit[n] - z_attract).norm() < small {
-            n_cycles = n / period;
-            break;
-        }
-    }
-
-    if n_cycles == 0 {
-        return z;
-    }
-
-    // Replace endpoint with exact internal coordinate
-    if cycle.is_super_attracting {
-        // w^{2^n_cycles} / α
-        let mut w_pow = w_target;
-        for _ in 0..n_cycles {
-            w_pow = w_pow * w_pow;
-        }
-        backward_orbit[n] = w_pow / cycle.alpha;
-    } else {
-        // z_attract + λ^n_cycles · w
-        let mut lambda_n = Complex::new(1.0, 0.0);
-        for _ in 0..n_cycles {
-            lambda_n = lambda_n * cycle.multiplier;
-        }
-        backward_orbit[n] = z_attract + lambda_n * w_target;
-    }
-
-    // Pull back via continuous_sqrt (identical to external case)
-    for i in (1..=n).rev() {
-        backward_orbit[i - 1] = continuous_sqrt(backward_orbit[i] - c, orbit[i - 1]);
-    }
-
-    backward_orbit[0]
-}
-
-/// Trace an internal ray from near a cycle point outward toward the Julia set.
-pub fn draw_internal_ray(
-    theta: f64,
-    c: Complex<f64>,
-    cycle: &AttractingCycle,
-    cycle_point_idx: usize,
-) -> Vec<RayPoint> {
-    let z_attract = cycle.points[cycle_point_idx];
-    let step_factor: f64 = 2.0_f64.powf(1.0 / 80.0);
-    let small = 1e-6;
-
-    let mut points = Vec::new();
-
-    let mut rho = 1e-8;
-
-    // Initial position near z_attract along the ray direction
-    let mut z = if cycle.is_super_attracting {
-        Complex::from_polar(rho, 2.0 * PI * theta) / cycle.alpha
-    } else {
-        z_attract + Complex::from_polar(rho, 2.0 * PI * theta)
-    };
-
-    points.push(RayPoint { r: rho, z });
-
-    loop {
-        rho = rho * step_factor;
-
-        if rho > 10.0 {
-            break;
-        }
-
-        let new_z = koenigs_iteration(rho, theta, z, c, cycle, cycle_point_idx, small);
-
-        // Stop if the point jumped too far or diverged
-        if (new_z - z).norm() > 2.0 || new_z.norm() > 10.0 {
-            break;
-        }
-
-        z = new_z;
-        points.push(RayPoint { r: rho, z });
-    }
-
-    points
-}
-
-/// Given an external ray's points, find the matching internal angle and basin.
-pub fn find_internal_angle(
-    ray_points: &[RayPoint],
-    cycle: &AttractingCycle,
-    c: Complex<f64>,
-) -> Option<(f64, usize)> {
-    if ray_points.len() < 2 {
-        return None;
-    }
-
-    let n = ray_points.len();
-    let z_land = ray_points[n - 1].z;
-    let z_prev = ray_points[n - 2].z;
-
-    let dir = z_land - z_prev;
-    let dir_norm = dir.norm();
-    if dir_norm < 1e-15 {
-        return None;
-    }
-    let dir_unit = dir / dir_norm;
-
-    // Try progressively larger perturbations past the Julia set boundary
-    for eps_exp in -6..0_i32 {
-        let eps = 10.0_f64.powi(eps_exp);
-        let z_inside = z_land + eps * dir_unit;
-
-        if let Some(basin_idx) = identify_basin(z_inside, c, cycle) {
-            if let Some(psi) = compute_koenigs(z_inside, cycle, basin_idx, c) {
-                let angle = psi.arg() / (2.0 * PI);
-                let angle = ((angle % 1.0) + 1.0) % 1.0;
-                return Some((angle, basin_idx));
-            }
-        }
-    }
-
-    None
 }
 
 // ── Lamination math ───────────────────────────────────────────────────────────
@@ -873,3 +578,55 @@ pub fn build_misiurewicz_lamination(
         .ok_or_else(|| anyhow::anyhow!("Degenerate critical leaf for θ = {}", theta))?;
     Ok(build_with_crossing_check(&[crit_leaf], depth))
 }
+
+#[cfg(test)]
+mod margin_tests {
+    use super::*;
+    use whiskers::prelude::*;
+
+    /// Lines leaving the plotting area end exactly on its boundary; arcs are cut too.
+    #[test]
+    fn crop_is_exact() {
+        let mut sk = Sketch::new();
+        sk.page_size(PageSize::A5H);
+        let (w, h) = (sk.width(), sk.height());
+        origin_at_page_centre(&mut sk);
+        sk.scale(7.0);
+        // from the centre out through the right edge at a slant, and a big circle
+        sk.polyline(vec![(0.0, 0.0), (w / 7.0, h / 70.0)], false);
+        sk.circle(0.0, 0.0, 0.45 * w / 7.0); // crosses the top and bottom edges
+        crop_to_margins(&mut sk, 1.0, 1.5);
+        let (mx, my) = (f64::from(1.0 * Unit::Cm), f64::from(1.5 * Unit::Cm));
+        let mut on_edge = 0;
+        let mut n = 0;
+        for layer in sk.document().layers.values() {
+            for path in &layer.paths {
+                for el in path.data.elements() {
+                    let pts: Vec<kurbo::Point> = match *el {
+                        kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) => vec![p],
+                        kurbo::PathEl::CurveTo(a, b, c) => vec![a, b, c],
+                        kurbo::PathEl::QuadTo(a, b) => vec![a, b],
+                        kurbo::PathEl::ClosePath => vec![],
+                    };
+                    if let Some(p) = pts.last() {
+                        n += 1;
+                        assert!(p.x >= mx - 1e-9 && p.x <= w - mx + 1e-9 && p.y >= my - 1e-9 && p.y <= h - my + 1e-9, "{p:?} outside");
+                        if (p.x - (w - mx)).abs() < 1e-9 {
+                            on_edge += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(n > 4);
+        // the slanted line ends exactly on the right edge, at the exact height
+        let slope = (h / 70.0) / (w / 7.0);
+        let y_exp = h / 2.0 + slope * (w - mx - w / 2.0);
+        let found = sk.document().layers.values().flat_map(|l| &l.paths).any(|p| {
+            p.data.elements().iter().any(|el| matches!(el, kurbo::PathEl::LineTo(q) if (q.x - (w - mx)).abs() < 1e-9 && (q.y - y_exp).abs() < 1e-9))
+        });
+        assert!(found, "no exact boundary point");
+        assert!(on_edge >= 1);
+    }
+}
+

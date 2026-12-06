@@ -1,0 +1,156 @@
+
+== rabbit  c = (-0.122600000000000, 0.744900000000000)  den = 1792  S = 64  [c ∈ M]  preset; α weakly repelling (|λ|≈1.1)
+   A4 scale: 87.45 mm per unit (J bbox 2.584×2.173); tolerance 0.05 mm = 5.72e-4 units
+   new f64: 0.27s (2 rounds), all rays to log₂V = -40.0, deepest -71.0, closure 1792 rays; certificate: max q = 0.035, uncertified 0, below critical level 0  ✔ all branch choices certified
+   ends: max |end − landing| (or closing-segment deviation) = 4.96e-2 mm (ray 135/1792), 0 rays > 0.05 mm, Newton failed 0 (Koebe bound used); Koebe dist(end,K) ≤ 1.47e-2 mm; min |multiplier| 1.3576
+   f64 vs double-double: max deviation 3.13e-13 mm over all samples of 256 rays, 2.17e-14 mm over all 1792 ends (0.28s DD; DD crashed 0 vs f64 0)
+   crossings: 0 (polylines within 1e-4 mm of samples), 0 (as drawn, DP 0.005 mm, 153896 segments)
+   OLD method (10.05s): max deviation from certified ray 9.87e-2 mm (16 rays > 0.05 mm); max end gap 1.78e0 mm (320 rays > tol); crossings 0 raw, 68 as drawn
+   => PASS (145.0s total)
+
+== airplane  c = (-1.754880000000000, 0.000000000000000)  den = 2045  S = 64  [c ∈ M]  preset
+   A4 scale: 72.29 mm per unit (J bbox 3.832×0.803); tolerance 0.05 mm = 6.92e-4 units
+   new f64: 0.14s (1 rounds), all rays to log₂V = -40.0, deepest -40.0, closure 2045 rays; certificate: max q = 0.037, uncertified 0, below critical level 0  ✔ all branch choices certified
+   ends: max |end − landing| (or closing-segment deviation) = 2.35e-7 mm (ray 584/2045), 0 rays > 0.05 mm, Newton failed 2040 (Koebe bound used); Koebe dist(end,K) ≤ 2.35e-7 mm; min |multiplier| 3.8319
+   f64 vs double-double: max deviation 2.61e-13 mm over all samples of 293 rays, 6.07e-14 mm over all 2045 ends (0.20s DD; DD crashed 0 vs f64 0)
+   crossings: 0 (polylines within 1e-4 mm of samples), 0 (as drawn, DP 0.005 mm, 199299 segments)
+   OLD method (17.00s): max deviation from certified ray 9.69e-4 mm (0 rays > 0.05 mm); max end gap 9.62e-7 mm (0 rays > tol); crossings 0 raw, 64 as drawn
+   => PASS (31.1s total)
+
+== dendrite  c = (0.000000000000000, 1.000000000000000)  den = 1792  S = 64  [c ∈ M]  preset; Misiurewicz, rays land on the critical point
+   A4 scale: 82.03 mm per unit (J bbox 2.642×2.316); tolerance 0.05 mm = 6.10e-4 units
+   new f64: 0.13s (1 rounds), all rays to log₂V = -40.0, deepest -40.0, closure 1792 rays; certificate: max q = 0.036, uncertified 0, below critical level 0  ✔ all branch choices certified
+   ends: max |end − landing| (or closing-segment deviation) = 2.01e-4 mm (ray 128/1792), 0 rays > 0.05 mm, Newton failed 0 (Koebe bound used); Koebe dist(end,K) ≤ 1.95e-4 mm; min |multiplier| 2.6649
+   f64 vs double-double: max deviation 2.94e-13 mm over all samples of 256 rays, 1.07e-13 mm over all 1792 ends (0.16s DD; DD crashed 0 vs f64 0)
+   crossings: 0 (polylines within 1e-4 mm of samples), 0 (as drawn, DP 0.005 mm, 171994 segments)
+   OLD method (15.69s): max deviation from certified ray 6.73e-4 mm (0 rays > 0.05 mm); max end gap 1.83e-3 mm (0 rays > tol); crossings 0 raw, 196 as drawn
+   => PASS (108.4s total)
+
+== no_interior  c = (-0.650000000000000, 0.760000000000000)  den = 2046  S = 64  [c ∉ M: Cantor J]  preset
+   A4 scale: 91.08 mm per unit (J bbox 3.041×1.909); tolerance 0.05 mm = 5.49e-4 units
+   new f64: 0.17s (1 rounds), all rays to log₂V = -40.0, deepest -40.0, closure 2046 rays; certificate: max q = 0.379, uncertified 0, below critical level 4538028  ✘ NOT fully certified
+   c ∉ M handling: 0 rays refined to higher S, 0 rays cut at a precritical point; accepted uncertified steps have parent-step/|w−c| ≤ 0.011
+   ends: max |end − landing| (or closing-segment deviation) = 5.64e-3 mm (ray 594/2046), 0 rays > 0.05 mm, Newton failed 0 (Koebe bound used); Koebe dist(end,K) ≤ 4.23e-3 mm; min |multiplier| 3.1287
+   f64 vs double-double: max deviation 3.26e-13 mm over all samples of 293 rays, 2.86e-14 mm over all 2046 ends (0.21s DD; DD crashed 0 vs f64 0)
+   crossings: 0 (polylines within 1e-4 mm of samples), 0 (as drawn, DP 0.005 mm, 208706 segments)
+   OLD method (13.49s): max deviation from certified ray inf mm (2 rays > 0.05 mm); max end gap 2.98e-2 mm (0 rays > tol); crossings 0 raw, 50 as drawn
+   => PASS (c ∉ M: below-critical steps accepted by ratio test, crashes cut) (123.8s total)
+
+== basilica  c = (-1.000000000000000, 0.000000000000000)  den = 2048  S = 64  [c ∈ M]  
+   A4 scale: 85.60 mm per unit (J bbox 3.236×1.572); tolerance 0.05 mm = 5.84e-4 units
+   new f64: 0.15s (1 rounds), all rays to log₂V = -40.0, deepest -40.0, closure 2048 rays; certificate: max q = 0.035, uncertified 0, below critical level 0  ✔ all branch choices certified
+   ends: max |end − landing| (or closing-segment deviation) = 2.12e-14 mm (ray 268/2048), 0 rays > 0.05 mm, Newton failed 0 (Koebe bound used); Koebe dist(end,K) ≤ 2.62e-15 mm; min |multiplier| 3.2361
+   f64 vs double-double: max deviation 1.70e-13 mm over all samples of 256 rays, 2.12e-14 mm over all 2048 ends (0.17s DD; DD crashed 0 vs f64 0)
+   crossings: 0 (polylines within 1e-4 mm of samples), 0 (as drawn, DP 0.005 mm, 182556 segments)
+   OLD method (9.72s): max deviation from certified ray inf mm (20 rays > 0.05 mm); max end gap 2.19e-12 mm (0 rays > tol); crossings 0 raw, 8 as drawn
+   => PASS (37.5s total)
+
+== cauliflower  c = (0.250000000000000, 0.000000000000000)  den = 1024  S = 64  [c ∈ M]  parabolic: rays land very slowly
+   A4 scale: 114.30 mm per unit (J bbox 1.662×2.131); tolerance 0.05 mm = 4.37e-4 units
+   new f64: 4.67s (2 rounds), all rays to log₂V = -40.0, deepest -2463.0, closure 1024 rays; certificate: max q = 0.034, uncertified 0, below critical level 0  ✔ all branch choices certified
+   ends: max |end − landing| (or closing-segment deviation) = 4.84e-2 mm (ray 168/1024), 0 rays > 0.05 mm, Newton failed 0 (Koebe bound used); Koebe dist(end,K) ≤ 4.33e-3 mm; min |multiplier| 1.0000
+   f64 vs double-double: max deviation 3.05e-13 mm over all samples of 112 rays, 7.61e-14 mm over all 1024 ends (4.59s DD; DD crashed 0 vs f64 0)
+   crossings: 0 (polylines within 1e-4 mm of samples), 0 (as drawn, DP 0.005 mm, 58688 segments)
+   OLD method (10.84s): max deviation from certified ray 6.38e-1 mm (18 rays > 0.05 mm); max end gap 3.74e0 mm (200 rays > tol); crossings 0 raw, 0 as drawn
+   => PASS (73.7s total)
+
+== cauliflower_in  c = (0.249900000000000, 0.000000000000000)  den = 1024  S = 64  [c ∈ M]  near-parabolic funnel, inside M
+   A4 scale: 114.29 mm per unit (J bbox 1.662×2.131); tolerance 0.05 mm = 4.37e-4 units
+   new f64: 0.52s (2 rounds), all rays to log₂V = -40.0, deepest -231.0, closure 1024 rays; certificate: max q = 0.034, uncertified 0, below critical level 0  ✔ all branch choices certified
+   ends: max |end − landing| (or closing-segment deviation) = 4.88e-2 mm (ray 1/1024), 0 rays > 0.05 mm, Newton failed 0 (Koebe bound used); Koebe dist(end,K) ≤ 6.17e-3 mm; min |multiplier| 1.0200
+   f64 vs double-double: max deviation 3.09e-13 mm over all samples of 160 rays, 2.62e-14 mm over all 1024 ends (0.53s DD; DD crashed 0 vs f64 0)
+   crossings: 0 (polylines within 1e-4 mm of samples), 0 (as drawn, DP 0.005 mm, 58652 segments)
+   OLD method (9.64s): max deviation from certified ray 4.13e-1 mm (14 rays > 0.05 mm); max end gap 2.71e0 mm (156 rays > tol); crossings 0 raw, 0 as drawn
+   => PASS (68.4s total)
+
+== eggbeater  c = (0.260000000000000, 0.000000000000000)  den = 1023  S = 64  [c ∉ M: Cantor J]  near-parabolic gate, outside M (Cantor J); ray 0 hits the critical point
+   A4 scale: 115.00 mm per unit (J bbox 1.652×2.139); tolerance 0.05 mm = 4.35e-4 units
+   new f64: 0.25s (3 rounds), all rays to log₂V = -40.0, deepest -40.0, closure 1023 rays; certificate: max q = 0.740, uncertified 3, below critical level 655102  ✘ NOT fully certified
+   c ∉ M handling: 1 rays refined to higher S, 1 rays cut at a precritical point; accepted uncertified steps have parent-step/|w−c| ≤ 0.000
+   ends: max |end − landing| (or closing-segment deviation) = 2.30e-6 mm (ray 511/1023), 0 rays > 0.05 mm, Newton failed 0 (Koebe bound used); Koebe dist(end,K) ≤ 3.28e-6 mm; min |multiplier| 5.0400
+   f64 vs double-double: max deviation 4.16e-13 mm over all samples of 340 rays, 9.52e-12 mm over all 1023 ends (0.46s DD; DD crashed 1 vs f64 1)
+   crossings: 0 (polylines within 1e-4 mm of samples), 0 (as drawn, DP 0.005 mm, 60917 segments)
+   OLD method (5.51s): max deviation from certified ray 1.35e3 mm (1 rays > 0.05 mm); max end gap 4.85e-5 mm (0 rays > tol); crossings 0 raw, 0 as drawn
+   => PASS (c ∉ M: below-critical steps accepted by ratio test, crashes cut) (72.3s total)
+
+== eggbeater_dyadic  c = (0.260000000000000, 0.000000000000000)  den = 256  S = 64  [c ∉ M: Cantor J]  every k/2^n ray hits a precritical point: all must be cut
+   A4 scale: 115.00 mm per unit (J bbox 1.652×2.139); tolerance 0.05 mm = 4.35e-4 units
+   new f64: 5.95s (3 rounds), all rays to log₂V = -40.0, deepest -36.0, closure 256 rays; certificate: max q = 0.740, uncertified 8, below critical level 5999356  ✘ NOT fully certified
+   c ∉ M handling: 256 rays refined to higher S, 256 rays cut at a precritical point; accepted uncertified steps have parent-step/|w−c| ≤ 0.050
+   ends: max |end − landing| (or closing-segment deviation) = 0.00e0 mm (ray 0/256), 0 rays > 0.05 mm, Newton failed 0 (Koebe bound used); Koebe dist(end,K) ≤ 0.00e0 mm; min |multiplier| inf
+   f64 vs double-double: max deviation 0.00e0 mm over all samples of 0 rays, 9.52e-12 mm over all 256 ends (6.26s DD; DD crashed 256 vs f64 256)
+   crossings: 0 (polylines within 1e-4 mm of samples), 0 (as drawn, DP 0.005 mm, 15948 segments)
+   OLD method (1.72s): max deviation from certified ray 1.35e3 mm (256 rays > 0.05 mm); max end gap 0.00e0 mm (0 rays > tol); crossings 0 raw, 0 as drawn
+   => PASS (c ∉ M: below-critical steps accepted by ratio test, crashes cut) (25.5s total)
+
+== root_1_3  c = (-0.125000000000000, 0.649519052838329)  den = 1792  S = 64  [c ∈ M]  parabolic 1/3 root, three-petal funnel
+   A4 scale: 88.69 mm per unit (J bbox 2.531×2.142); tolerance 0.05 mm = 5.64e-4 units
+   new f64: 84.99s (2 rounds), all rays to log₂V = -40.0, deepest -1218860569.0, closure 1792 rays; certificate: max q = 0.035, uncertified 0, below critical level 0  ✔ all branch choices certified
+   ends: max |end − landing| (or closing-segment deviation) = 5.00e-2 mm (ray 512/1792), 0 rays > 0.05 mm, Newton failed 0 (Koebe bound used); Koebe dist(end,K) ≤ 1.84e-3 mm; min |multiplier| 1.0000
+   f64 vs double-double: max deviation 3.18e-13 mm over all samples of 256 rays, 3.09e-13 mm over all 1792 ends (86.53s DD; DD crashed 0 vs f64 0)
+   crossings: 0 (polylines within 1e-4 mm of samples), 0 (as drawn, DP 0.005 mm, 146018 segments)
+   OLD method (12.57s): max deviation from certified ray 1.52e0 mm (232 rays > 0.05 mm); max end gap 1.95e1 mm (696 rays > tol); crossings 0 raw, 16 as drawn
+   => PASS (315.7s total)
+
+== near_1_3_in  c = (-0.124996875000000, 0.645194338478180)  den = 1792  S = 64  [c ∈ M]  near-parabolic inside cardioid
+   A4 scale: 88.74 mm per unit (J bbox 2.528×2.141); tolerance 0.05 mm = 5.63e-4 units
+   new f64: 0.90s (2 rounds), all rays to log₂V = -40.0, deepest -365.0, closure 1792 rays; certificate: max q = 0.035, uncertified 0, below critical level 0  ✔ all branch choices certified
+   ends: max |end − landing| (or closing-segment deviation) = 5.00e-2 mm (ray 634/1792), 0 rays > 0.05 mm, Newton failed 0 (Koebe bound used); Koebe dist(end,K) ≤ 4.51e-3 mm; min |multiplier| 1.0449
+   f64 vs double-double: max deviation 3.18e-13 mm over all samples of 256 rays, 2.46e-14 mm over all 1792 ends (0.93s DD; DD crashed 0 vs f64 0)
+   crossings: 0 (polylines within 1e-4 mm of samples), 0 (as drawn, DP 0.005 mm, 144390 segments)
+   OLD method (12.33s): max deviation from certified ray 8.25e-1 mm (122 rays > 0.05 mm); max end gap 6.89e0 mm (536 rays > tol); crossings 0 raw, 14 as drawn
+   => PASS (130.1s total)
+
+== near_1_3_out  c = (-0.129000000000000, 0.655519052838329)  den = 1792  S = 64  [c ∈ M]  just outside the 1/3 root
+   A4 scale: 88.69 mm per unit (J bbox 2.538×2.142); tolerance 0.05 mm = 5.64e-4 units
+   new f64: 2.02s (2 rounds), all rays to log₂V = -40.0, deepest -876.0, closure 1792 rays; certificate: max q = 0.035, uncertified 0, below critical level 0  ✔ all branch choices certified
+   ends: max |end − landing| (or closing-segment deviation) = 4.96e-2 mm (ray 757/1792), 0 rays > 0.05 mm, Newton failed 0 (Koebe bound used); Koebe dist(end,K) ≤ 2.42e-3 mm; min |multiplier| 1.0209
+   f64 vs double-double: max deviation 3.18e-13 mm over all samples of 256 rays, 2.46e-14 mm over all 1792 ends (2.30s DD; DD crashed 0 vs f64 0)
+   crossings: 0 (polylines within 1e-4 mm of samples), 0 (as drawn, DP 0.005 mm, 149294 segments)
+   OLD method (12.63s): max deviation from certified ray 1.62e0 mm (252 rays > 0.05 mm); max end gap 1.74e1 mm (692 rays > tol); crossings 0 raw, 12 as drawn
+   => PASS (144.4s total)
+
+== siegel  c = (-0.390540870218400, -0.586787907346969)  den = 1024  S = 64  [c ∈ M]  golden-mean Siegel disk
+   A4 scale: 95.19 mm per unit (J bbox 2.745×1.996); tolerance 0.05 mm = 5.25e-4 units
+   new f64: 0.12s (1 rounds), all rays to log₂V = -40.0, deepest -40.0, closure 1024 rays; certificate: max q = 0.035, uncertified 0, below critical level 0  ✔ all branch choices certified
+   ends: max |end − landing| (or closing-segment deviation) = 3.30e-14 mm (ray 347/1024), 0 rays > 0.05 mm, Newton failed 0 (Koebe bound used); Koebe dist(end,K) ≤ 1.15e-13 mm; min |multiplier| 2.8195
+   f64 vs double-double: max deviation 3.41e-13 mm over all samples of 256 rays, 2.36e-14 mm over all 1024 ends (0.13s DD; DD crashed 0 vs f64 0)
+   crossings: 0 (polylines within 1e-4 mm of samples), 0 (as drawn, DP 0.005 mm, 85502 segments)
+   OLD method (6.68s): max deviation from certified ray 5.42e-4 mm (0 rays > 0.05 mm); max end gap 4.19e-11 mm (0 rays > tol); crossings 0 raw, 0 as drawn
+   => PASS (35.8s total)
+
+== feigenbaum  c = (-1.401155189092051, 0.000000000000000)  den = 1024  S = 64  [c ∈ M]  
+   A4 scale: 77.59 mm per unit (J bbox 3.570×1.239); tolerance 0.05 mm = 6.44e-4 units
+   new f64: 0.11s (1 rounds), all rays to log₂V = -40.0, deepest -40.0, closure 1024 rays; certificate: max q = 0.036, uncertified 0, below critical level 0  ✔ all branch choices certified
+   ends: max |end − landing| (or closing-segment deviation) = 3.13e-14 mm (ray 211/1024), 0 rays > 0.05 mm, Newton failed 0 (Koebe bound used); Koebe dist(end,K) ≤ 8.25e-17 mm; min |multiplier| 3.5699
+   f64 vs double-double: max deviation 1.95e-13 mm over all samples of 256 rays, 3.13e-14 mm over all 1024 ends (0.13s DD; DD crashed 0 vs f64 0)
+   crossings: 0 (polylines within 1e-4 mm of samples), 0 (as drawn, DP 0.005 mm, 96932 segments)
+   OLD method (7.38s): max deviation from certified ray inf mm (42 rays > 0.05 mm); max end gap 1.43e-13 mm (0 rays > tol); crossings 0 raw, 0 as drawn
+   => PASS (14.5s total)
+
+== seahorse  c = (-0.745400000000000, 0.113000000000000)  den = 1536  S = 64  [c ∉ M: Cantor J]  seahorse valley, deep spirals
+   A4 scale: 92.38 mm per unit (J bbox 2.999×1.738); tolerance 0.05 mm = 5.41e-4 units
+   new f64: 0.38s (2 rounds), all rays to log₂V = -40.0, deepest -121.0, closure 1536 rays; certificate: max q = 0.035, uncertified 0, below critical level 0  ✔ all branch choices certified
+   ends: max |end − landing| (or closing-segment deviation) = 4.97e-2 mm (ray 52/1536), 0 rays > 0.05 mm, Newton failed 0 (Koebe bound used); Koebe dist(end,K) ≤ 3.74e-2 mm; min |multiplier| 1.1142
+   f64 vs double-double: max deviation 3.31e-13 mm over all samples of 256 rays, 2.29e-14 mm over all 1536 ends (0.37s DD; DD crashed 0 vs f64 0)
+   crossings: 0 (polylines within 1e-4 mm of samples), 0 (as drawn, DP 0.005 mm, 146598 segments)
+   OLD method (10.35s): max deviation from certified ray 8.49e-1 mm (312 rays > 0.05 mm); max end gap 6.31e0 mm (536 rays > tol); crossings 0 raw, 8 as drawn
+   => PASS (45.2s total)
+
+== near_half_out  c = (-0.750000000000000, 0.020000000000000)  den = 2048  S = 64  [c ∉ M: Cantor J]  outside M at the 1/2 root (funnel)
+   A4 scale: 92.33 mm per unit (J bbox 3.000×1.732); tolerance 0.05 mm = 5.42e-4 units
+   new f64: 0.16s (1 rounds), all rays to log₂V = -40.0, deepest -40.0, closure 2048 rays; certificate: max q = 0.035, uncertified 0, below critical level 0  ✔ all branch choices certified
+   ends: max |end − landing| (or closing-segment deviation) = 2.29e-14 mm (ray 802/2048), 0 rays > 0.05 mm, Newton failed 0 (Koebe bound used); Koebe dist(end,K) ≤ 2.40e-14 mm; min |multiplier| 3.0002
+   f64 vs double-double: max deviation 3.28e-13 mm over all samples of 256 rays, 2.29e-14 mm over all 2048 ends (0.19s DD; DD crashed 0 vs f64 0)
+   crossings: 0 (polylines within 1e-4 mm of samples), 0 (as drawn, DP 0.005 mm, 167932 segments)
+   OLD method (13.64s): max deviation from certified ray 5.31e-4 mm (0 rays > 0.05 mm); max end gap 1.29e-11 mm (0 rays > tol); crossings 0 raw, 0 as drawn
+   => PASS (44.5s total)
+
+== chebyshev  c = (-2.000000000000000, 0.000000000000000)  den = 2045  S = 64  [c ∈ M]  exact solution known
+   A4 scale: 69.25 mm per unit (J bbox 4.000×0.000); tolerance 0.05 mm = 7.22e-4 units
+   new f64: 0.14s (1 rounds), all rays to log₂V = -40.0, deepest -40.0, closure 2045 rays; certificate: max q = 0.038, uncertified 0, below critical level 0  ✔ all branch choices certified
+   ends: max |end − landing| (or closing-segment deviation) = 1.75e-10 mm (ray 511/2045), 0 rays > 0.05 mm, Newton failed 2040 (Koebe bound used); Koebe dist(end,K) ≤ 1.75e-10 mm; min |multiplier| 4.0000
+   f64 vs double-double: max deviation 5.28e-12 mm over all samples of 293 rays, 1.97e-12 mm over all 2045 ends (0.18s DD; DD crashed 0 vs f64 0)
+   crossings: 0 (polylines within 1e-4 mm of samples), 0 (as drawn, DP 0.005 mm, 173171 segments)
+   OLD method (11.45s): max deviation from certified ray inf mm (1 rays > 0.05 mm); max end gap 9.07e-9 mm (0 rays > tol); crossings 0 raw, 70 as drawn
+   => PASS (22.8s total)

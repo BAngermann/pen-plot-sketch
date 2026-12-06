@@ -1,5 +1,7 @@
 {
   "denominator": 2045,
   "c_real": -1.75488,
-  "c_imaginary": 0.0
+  "c_imaginary": 0.0,
+  "margin_x_cm": 1.0,
+  "margin_y_cm": 1.0
 }
