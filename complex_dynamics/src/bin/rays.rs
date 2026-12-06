@@ -109,7 +109,8 @@ struct RayParams {
 
 #[sketch_app]
 struct ExternalRaySketch {
-    #[param(slider, min = 1, max = 2048)]
+    /// External rays at angles k/denominator (0 = no external rays)
+    #[param(slider, min = 0, max = 2048)]
     denominator: usize,
 
     #[param(slider, min = -1.8, max = 1.5, step = 0.00000001)]
@@ -497,10 +498,12 @@ impl ExternalRaySketch {
         Ok(())
     }
 
-    /// External, then interior rays, each at its line width.
+    /// External (unless denominator = 0), then interior rays, each at its line width.
     fn draw_rays(&self, sketch: &mut Sketch) {
+        let none = Vec::new();
+        let external = if self.denominator == 0 { &none } else { &self.cached_polylines };
         for (polys, w) in [
-            (&self.cached_polylines, self.line_width_mm),
+            (external, self.line_width_mm),
             (&self.cached_interior.polylines, self.interior_line_width_mm),
         ] {
             sketch.color(Color::DARK_GREEN).stroke_width(w.max(0.05) * Unit::Mm);
@@ -1467,6 +1470,23 @@ impl App for ExternalRaySketch {
 
         // ── Interior rays (independent of the external rays) ──────────────────
         self.cached_interior.update(&self.interior_request());
+
+        // ── External rays: none for denominator 0 (their caches are kept, so
+        // turning them back on traces nothing new) ─────────────────────────────
+        if self.denominator == 0 {
+            ctx.inspect("external rays", "off (denominator 0)");
+            for (k, v) in &self.cached_interior.info {
+                ctx.inspect(k, v);
+            }
+            origin_at_page_centre(sketch);
+            sketch.scale(self.scale / 100.0);
+            self.draw_rays(sketch);
+            if !self.cached_interior.level_curves.is_empty() {
+                draw_level_sets(sketch, &self.cached_interior.level_curves);
+            }
+            crop_to_margins(sketch, self.margin_x_cm, self.margin_y_cm);
+            return Ok(());
+        }
 
         // ── External rays ─────────────────────────────────────────────────────
         let needs_recompute = !self.cache_valid || params != self.cached_params;

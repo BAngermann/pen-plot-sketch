@@ -60,7 +60,9 @@ builds panic. Leave this in place until whiskers upgrades.
 
 This sketch traces the external rays at angles k/`denominator` for the given
 `c_real + i·c_imaginary` with the certified engine in `exray.rs` (see
-[Ray numerics](#ray-numerics)). Results are cached and recomputed only when c,
+[Ray numerics](#ray-numerics)). `denominator` 0 draws no external rays (for
+interior rays alone); their caches are kept, so turning them back on retraces
+nothing. Results are cached and recomputed only when c,
 the denominator, a refinement setting, S, the precision or the end tolerance
 changes.
 
