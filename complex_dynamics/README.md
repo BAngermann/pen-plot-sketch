@@ -92,9 +92,52 @@ changes.
   So J is densely fringed and funnels never get darker than `min_sep_mm`
   allows.
 
+  **Coverage limit** (`max_coverage`, `coverage_cell_mm`,
+  `coverage_stops_ray`), for light pens that need many layers to saturate,
+  where overplotting is welcome until the paper is dark. The page is
+  rasterized into cells of `coverage_cell_mm`. Walking each ray from J
+  outward (priority order as above), a cell already crossed by
+  `max_coverage` earlier rays is full. With `coverage_stops_ray` the ray ends
+  before the first full cell; otherwise only the stretch through full cells
+  is skipped, and the ray resumes beyond it. Cells are counted at the walk's
+  sample points (every half cell), so a line clipping a cell's corner between
+  them is not counted: the limit is approximate by design. It combines with
+  `min_sep_mm` (0 = off): a ray stops at whichever comes first.
+  - With the coverage limit alone, rays can bunch closer than the simplify
+    tolerance in funnel necks, and their simplified polylines then cross
+    (micrometres apart, inside what plots as one line). Keep a small
+    `min_sep_mm` where strictly crossing-free output matters; a small
+    `min_sep_mm` is slow (0.05 mm: ≈ 9 s for the rabbit).
+  - **Line width** (`line_width_mm`, default 0.3, also the drawn stroke
+    width) keeps short strokes few. A ray continues across gaps narrower than
+    two line widths, and then pieces shorter than two line widths are
+    dropped. Skipping still makes many pieces in dense regions: the rabbit at
+    1792 with 12 per 0.3 mm gives 332 000 pieces from 10 000 rays at width 0,
+    and 66 000 at 0.3 mm. Bridged gaps run through full cells, so the
+    coverage goes over the limit there (99.9% of cells ≤ 21 instead of ≤ 16).
+
+  **Level-set snapping** (`snap_to_level_sets`, `snap_levels_per_halving`,
+  `snap_to_larger_level`): every cut point (a ray's end, and with skipping
+  each start after a skipped stretch) moves along the ray to the next
+  equipotential of larger (or smaller) potential, so the ends of the cut rays
+  line up along level sets. The equipotentials are log₂ G = j /
+  `snap_levels_per_halving`, interpolated in log₂ G between the stored
+  points (each stored point keeps its potential). Like all equipotentials
+  they crowd towards J and spread far from it: at 64 per halving they are
+  ≈1 mm apart 2.5 units out. With level_set_spacing = samples_per_doubling /
+  snap_levels_per_halving the drawn level sets are the snapping ones.
+  Snapping to the larger level lengthens cut rays, so it can overshoot the
+  coverage limit by up to one level step; with skipping, gaps keep their
+  length but shift. Rays drawn in full are not changed.
+
+  With the coverage limit and snapping, the rabbit at 1792 / scale 158 selects
+  in ≈1 s (12 per 0.3 mm: 3720 rays in full, 6244 cut, 98 dropped; 99.9% of
+  cells within the limit).
+
   Rays are cached by exact angle (decimated to end_tolerance/20). A cached ray
   is reused whenever it was computed at least as accurately as now requested:
-  - `min_sep_mm`, simplify tolerance: selection only (≈0.7 s for the rabbit).
+  - `min_sep_mm`, simplify tolerance, coverage and snapping settings:
+    selection only (≈0.7–1 s for the rabbit).
   - `level_set_spacing`: level points only, from a cheap trace without landing
     (≈0.3 s).
   - `max_gap_mm`, `denominator`: only angles not yet cached are traced. The
@@ -159,11 +202,25 @@ changes.
        (beside a contact point, or at a component's root) do not block each
        other.
 
+    4. The same coverage limit (`interior_max_coverage`,
+       `interior_coverage_cell_mm`, `interior_coverage_stops_ray`: the rest
+       of the ray in to the centre is skipped) and level-set snapping
+       (`interior_snap_to_level_sets`, `interior_snap_to_larger_level`), and
+       the line width (`interior_line_width_mm`), as for external rays. The interior level sets are |φ| = const, every
+       `interior_level_spacing` of hyperbolic distance from the centre,
+       interpolated in |φ| near the centre and in hyperbolic distance further
+       out. A larger level is nearer J, so snapping to it shortens a ray.
+       Snapping to the smaller level can carry rays cut near the centre all
+       the way in, where they converge closer than the simplify tolerance.
+       `interior_draw_level_sets` draws these level sets through all
+       candidate rays (dark blue), closed where every ray reaches them.
+
     Interior and external rays are culled separately, since they only meet
     at J.
   - Caching: rays are kept by exact angle, so `interior_max_gap_mm` and
     `interior_denominator` trace only new angles, and `interior_min_sep_mm`
-    and `interior_priority_angles` only rerun the culling. `interior_depth` and `interior_min_size_mm` reuse
+    `interior_priority_angles` and the coverage, snapping and interior
+    level-set settings only rerun the culling. `interior_depth` and `interior_min_size_mm` reuse
     the traced rays of the cycle components and only redo the pull-backs. c,
     `interior_symbolic`, `end_tolerance_mm`, `simplify_tolerance_mm` and
     `scale` start again.
@@ -175,7 +232,7 @@ changes.
     nothing.
   - Speed: the rabbit at 150 px/unit (9 components to depth 2, 1 mm gap) needs
     700 rays, traced and culled in 0.03 s.
-- **Colours.** External and interior rays are dark green, level sets dark blue.
+- **Colours.** External and interior rays are dark green, drawn at `line_width_mm` and `interior_line_width_mm`; level sets dark blue.
 
 Presets: `rabbit`, `airplane`, `dendrite`, `no_interior`.
 

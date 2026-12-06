@@ -132,6 +132,9 @@ pub struct TracedRay {
     pub num: u64,
     /// All samples from level 0, if requested in `Keep::full`; else empty.
     pub z: Vec<(f64, f64)>,
+    /// log₂ of the potential at each point of `z` (exact at samples; linear in the
+    /// point index along a parabolic tail)
+    pub z_log2_potential: Vec<f64>,
     /// ζ for each sample in `z`, if `Keep::store_zeta`.
     pub zeta: Vec<(f64, f64)>,
     /// Final sample and its ζ = V dz/dV.
@@ -345,6 +348,7 @@ pub fn trace_rays<T: Real>(
         full_pos[i] = Some(k);
     }
     let mut full_store: Vec<Vec<(f64, f64)>> = vec![Vec::new(); keep.full.len()];
+    let mut level_store: Vec<Vec<f64>> = vec![Vec::new(); keep.full.len()];
     let mut zeta_store: Vec<Vec<(f64, f64)>> = vec![Vec::new(); if keep.store_zeta { keep.full.len() } else { 0 }];
     let mut level_points: Vec<(usize, Vec<(f64, f64)>)> = Vec::new();
     let mut probes_at: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -379,6 +383,7 @@ pub fn trace_rays<T: Real>(
                 }
             }
             st.push(p);
+            level_store[k].push(lv(j));
             if keep.store_zeta {
                 let zt = ring_zeta[base + req_idx[ri]];
                 zeta_store[k].push((zt.re, zt.im));
@@ -530,6 +535,7 @@ pub fn trace_rays<T: Real>(
         .map(|(k, &n)| {
             let i = req_idx[k];
             let mut z = full_pos[k].map(|p| std::mem::take(&mut full_store[p])).unwrap_or_default();
+            let mut z_lv = full_pos[k].map(|p| std::mem::take(&mut level_store[p])).unwrap_or_default();
             let zeta = if keep.store_zeta {
                 full_pos[k].map(|p| std::mem::take(&mut zeta_store[p])).unwrap_or_default()
             } else {
@@ -541,6 +547,7 @@ pub fn trace_rays<T: Real>(
                     TracedRay {
                         num: n % den,
                         z,
+                        z_log2_potential: z_lv,
                         zeta,
                         end: ring_z[base + i].to_f64(),
                         end_zeta: (zt.re, zt.im),
@@ -557,10 +564,12 @@ pub fn trace_rays<T: Real>(
                     let (e, zt) = crash_end[i];
                     if z.last() != Some(&e) && !z.is_empty() {
                         z.push(e);
+                        z_lv.push(lv(l - 1));
                     }
                     TracedRay {
                         num: n % den,
                         z,
+                        z_log2_potential: z_lv,
                         zeta,
                         end: e,
                         end_zeta: zt,
@@ -1028,6 +1037,19 @@ pub fn trace_to_landing<T: Real>(
             r.tail_closed = Some(dev);
             gap[i] = dev;
         }
+    }
+    // points appended by a parabolic tail: potentials interpolated linearly in the
+    // point index down to the end's
+    for r in set.rays.iter_mut() {
+        let (n, m) = (r.z.len(), r.z_log2_potential.len());
+        if m < n && m > 0 {
+            let a = r.z_log2_potential[m - 1];
+            let b = r.end_log2_potential.min(a);
+            for k in 1..=(n - m) {
+                r.z_log2_potential.push(a + (b - a) * k as f64 / (n - m) as f64);
+            }
+        }
+        r.z_log2_potential.truncate(n);
     }
     let within = gap.iter().all(|&g| g <= tol);
     LandedRays { set, landing, gap, rounds, within_tolerance: within }

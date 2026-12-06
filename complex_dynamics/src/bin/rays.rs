@@ -52,6 +52,13 @@ struct SavedParams {
     density_mode: Option<bool>,
     max_gap_mm: Option<f64>,
     min_sep_mm: Option<f64>,
+    max_coverage: Option<usize>,
+    coverage_cell_mm: Option<f64>,
+    coverage_stops_ray: Option<bool>,
+    snap_to_level_sets: Option<bool>,
+    line_width_mm: Option<f64>,
+    snap_levels_per_halving: Option<f64>,
+    snap_to_larger_level: Option<bool>,
     priority_angles: Option<String>,
     margin_x_cm: Option<f64>,
     margin_y_cm: Option<f64>,
@@ -63,6 +70,14 @@ struct SavedParams {
     interior_max_gap_mm: Option<f64>,
     interior_min_sep_mm: Option<f64>,
     interior_priority_angles: Option<String>,
+    interior_max_coverage: Option<usize>,
+    interior_coverage_cell_mm: Option<f64>,
+    interior_coverage_stops_ray: Option<bool>,
+    interior_snap_to_level_sets: Option<bool>,
+    interior_line_width_mm: Option<f64>,
+    interior_snap_to_larger_level: Option<bool>,
+    interior_level_spacing: Option<f64>,
+    interior_draw_level_sets: Option<bool>,
 }
 
 // ── Cache key ─────────────────────────────────────────────────────────────────
@@ -80,7 +95,10 @@ struct RayParams {
     double_double: bool,
     density_mode: bool,
     max_gap_units: f64,
-    min_sep_units: f64,
+    /// density mode culling (default = off outside density mode)
+    cull: Cull,
+    /// snapping levels per halving of the potential (0 unless snapping)
+    snap_levels: f64,
     /// only part of the key in density mode (simplification happens during selection)
     density_simplify_units: f64,
     /// density mode: priority angles (a, b) = a/b, reduced, 0 ≤ a < b
@@ -139,6 +157,40 @@ struct ExternalRaySketch {
     #[param(slider, min = 0.0, max = 2.0)]
     min_sep_mm: f64,
 
+    /// Density mode: coverage limit for light pens that need many layers. The page is
+    /// rasterized into cells of `coverage_cell_mm`; a ray is not drawn through a cell
+    /// that this many earlier rays already cross (0 = off)
+    #[param(slider, min = 0, max = 64)]
+    max_coverage: usize,
+
+    /// Density mode: raster cell size (mm) of the coverage count
+    #[param(slider, min = 0.05, max = 2.0)]
+    coverage_cell_mm: f64,
+
+    /// Density mode: at a full cell the rest of the ray, out to infinity, is skipped
+    /// (else only the stretch through full cells, and the ray resumes beyond)
+    coverage_stops_ray: bool,
+
+    /// Pen line width (mm) of the external rays: in density mode gaps narrower than two
+    /// widths are bridged and pieces shorter than two widths dropped; also the drawn
+    /// stroke width
+    #[param(slider, min = 0.0, max = 2.0)]
+    line_width_mm: f64,
+
+    /// Density mode: cut ends of rays move onto equipotentials (`snap_levels_per_halving`
+    /// of them per halving of the potential), so the ends trace out level sets
+    snap_to_level_sets: bool,
+
+    /// Density mode: snapping levels per halving of the potential. They are spaced
+    /// evenly in log potential: far from J they are far apart. The drawn level sets
+    /// coincide with them for level_set_spacing = samples_per_doubling / this.
+    #[param(slider, min = 1.0, max = 1024.0)]
+    snap_levels_per_halving: f64,
+
+    /// Snap to the next level set of larger potential (the line gets longer) instead
+    /// of smaller potential (shorter)
+    snap_to_larger_level: bool,
+
     /// Density mode: angles whose backward orbits are drawn first, e.g. "1/7,2/7,4/7"
     /// (the rabbit's α portrait: these rays land at α and its preimages). Rays with
     /// 2^k·θ in the list go before all others, by increasing k. Needs a denominator
@@ -190,6 +242,38 @@ struct ExternalRaySketch {
     /// denominators must divide `interior_denominator`.
     interior_priority_angles: String,
 
+    /// Interior density mode: coverage limit (rays per raster cell, 0 = off)
+    #[param(slider, min = 0, max = 64)]
+    interior_max_coverage: usize,
+
+    /// Interior density mode: raster cell size (mm) of the coverage count
+    #[param(slider, min = 0.05, max = 2.0)]
+    interior_coverage_cell_mm: f64,
+
+    /// Interior density mode: at a full cell the rest of the ray, in to the centre, is
+    /// skipped (else only the stretch through full cells)
+    interior_coverage_stops_ray: bool,
+
+    /// Pen line width (mm) of the interior rays (see `line_width_mm`)
+    #[param(slider, min = 0.0, max = 2.0)]
+    interior_line_width_mm: f64,
+
+    /// Interior density mode: cut ends move onto the interior level sets
+    interior_snap_to_level_sets: bool,
+
+    /// Snap to the next interior level set of larger level, i.e. nearer J (the line
+    /// gets shorter), instead of nearer the centre (longer)
+    interior_snap_to_larger_level: bool,
+
+    /// Interior level sets |φ| = const (for snapping and drawing): hyperbolic distance
+    /// between them, from the centre (|φ| = tanh(k·spacing/2)). Like equipotentials they
+    /// crowd towards J
+    #[param(slider, min = 0.05, max = 8.0)]
+    interior_level_spacing: f64,
+
+    /// Draw the interior level sets through all interior rays (dark blue)
+    interior_draw_level_sets: bool,
+
     /// Draw every n-th sample level as a level set
     #[param(slider, min = 1, max = 400)]
     level_set_spacing: usize,
@@ -236,7 +320,7 @@ struct ExternalRaySketch {
     cached_density: DensityCache,
     #[skip]
     #[serde(skip)]
-    cached_select_key: Option<(u64, u64, Vec<(u64, u64)>)>,
+    cached_select_key: Option<(Cull, u64, Vec<(u64, u64)>, u64)>,
     /// Interior Riemann-map rays
     #[skip]
     #[serde(skip)]
@@ -259,6 +343,13 @@ impl Default for ExternalRaySketch {
             density_mode: false,
             max_gap_mm: 0.5,
             min_sep_mm: 0.25,
+            max_coverage: 0,
+            coverage_cell_mm: 0.5,
+            coverage_stops_ray: true,
+            snap_to_level_sets: false,
+            line_width_mm: 0.3,
+            snap_levels_per_halving: 64.0,
+            snap_to_larger_level: true,
             priority_angles: String::new(),
             draw_level_sets: false,
             only_closest_level_set: false,
@@ -270,6 +361,14 @@ impl Default for ExternalRaySketch {
             interior_max_gap_mm: 0.5,
             interior_min_sep_mm: 0.25,
             interior_priority_angles: String::new(),
+            interior_max_coverage: 0,
+            interior_coverage_cell_mm: 0.5,
+            interior_coverage_stops_ray: true,
+            interior_snap_to_level_sets: false,
+            interior_line_width_mm: 0.3,
+            interior_snap_to_larger_level: false,
+            interior_level_spacing: 1.0,
+            interior_draw_level_sets: false,
             level_set_spacing: 64,
             level_set_refinement: 4,
             adaptive_refinement: false,
@@ -314,6 +413,13 @@ impl ExternalRaySketch {
             density_mode: Some(self.density_mode),
             max_gap_mm: Some(self.max_gap_mm),
             min_sep_mm: Some(self.min_sep_mm),
+            max_coverage: Some(self.max_coverage),
+            coverage_cell_mm: Some(self.coverage_cell_mm),
+            coverage_stops_ray: Some(self.coverage_stops_ray),
+            snap_to_level_sets: Some(self.snap_to_level_sets),
+            line_width_mm: Some(self.line_width_mm),
+            snap_levels_per_halving: Some(self.snap_levels_per_halving),
+            snap_to_larger_level: Some(self.snap_to_larger_level),
             priority_angles: Some(self.priority_angles.clone()),
             margin_x_cm: Some(self.margin_x_cm),
             margin_y_cm: Some(self.margin_y_cm),
@@ -325,6 +431,14 @@ impl ExternalRaySketch {
             interior_max_gap_mm: Some(self.interior_max_gap_mm),
             interior_min_sep_mm: Some(self.interior_min_sep_mm),
             interior_priority_angles: Some(self.interior_priority_angles.clone()),
+            interior_max_coverage: Some(self.interior_max_coverage),
+            interior_coverage_cell_mm: Some(self.interior_coverage_cell_mm),
+            interior_coverage_stops_ray: Some(self.interior_coverage_stops_ray),
+            interior_snap_to_level_sets: Some(self.interior_snap_to_level_sets),
+            interior_line_width_mm: Some(self.interior_line_width_mm),
+            interior_snap_to_larger_level: Some(self.interior_snap_to_larger_level),
+            interior_level_spacing: Some(self.interior_level_spacing),
+            interior_draw_level_sets: Some(self.interior_draw_level_sets),
         }
     }
 
@@ -345,6 +459,13 @@ impl ExternalRaySketch {
         if let Some(v) = saved.density_mode { self.density_mode = v; }
         if let Some(v) = saved.max_gap_mm { self.max_gap_mm = v; }
         if let Some(v) = saved.min_sep_mm { self.min_sep_mm = v; }
+        if let Some(v) = saved.max_coverage { self.max_coverage = v; }
+        if let Some(v) = saved.coverage_cell_mm { self.coverage_cell_mm = v; }
+        if let Some(v) = saved.coverage_stops_ray { self.coverage_stops_ray = v; }
+        if let Some(v) = saved.snap_to_level_sets { self.snap_to_level_sets = v; }
+        if let Some(v) = saved.line_width_mm { self.line_width_mm = v; }
+        if let Some(v) = saved.snap_levels_per_halving { self.snap_levels_per_halving = v; }
+        if let Some(v) = saved.snap_to_larger_level { self.snap_to_larger_level = v; }
         if let Some(v) = saved.priority_angles { self.priority_angles = v; }
         if let Some(v) = saved.margin_x_cm { self.margin_x_cm = v; }
         if let Some(v) = saved.margin_y_cm { self.margin_y_cm = v; }
@@ -356,6 +477,14 @@ impl ExternalRaySketch {
         if let Some(v) = saved.interior_max_gap_mm { self.interior_max_gap_mm = v; }
         if let Some(v) = saved.interior_min_sep_mm { self.interior_min_sep_mm = v; }
         if let Some(v) = saved.interior_priority_angles { self.interior_priority_angles = v; }
+        if let Some(v) = saved.interior_max_coverage { self.interior_max_coverage = v; }
+        if let Some(v) = saved.interior_coverage_cell_mm { self.interior_coverage_cell_mm = v; }
+        if let Some(v) = saved.interior_coverage_stops_ray { self.interior_coverage_stops_ray = v; }
+        if let Some(v) = saved.interior_snap_to_level_sets { self.interior_snap_to_level_sets = v; }
+        if let Some(v) = saved.interior_line_width_mm { self.interior_line_width_mm = v; }
+        if let Some(v) = saved.interior_snap_to_larger_level { self.interior_snap_to_larger_level = v; }
+        if let Some(v) = saved.interior_level_spacing { self.interior_level_spacing = v; }
+        if let Some(v) = saved.interior_draw_level_sets { self.interior_draw_level_sets = v; }
     }
 
     fn write_preset(&self, name: &str) -> anyhow::Result<()> {
@@ -368,6 +497,19 @@ impl ExternalRaySketch {
         Ok(())
     }
 
+    /// External, then interior rays, each at its line width.
+    fn draw_rays(&self, sketch: &mut Sketch) {
+        for (polys, w) in [
+            (&self.cached_polylines, self.line_width_mm),
+            (&self.cached_interior.polylines, self.interior_line_width_mm),
+        ] {
+            sketch.color(Color::DARK_GREEN).stroke_width(w.max(0.05) * Unit::Mm);
+            for poly in polys.iter().filter(|p| p.len() >= 2) {
+                sketch.polyline(poly.clone(), false);
+            }
+        }
+    }
+
     fn interior_request(&self) -> InteriorRequest {
         let mpu = mm_per_unit(self.scale);
         let dm = self.interior_density_mode;
@@ -378,7 +520,21 @@ impl ExternalRaySketch {
             depth: self.interior_depth,
             min_size: self.interior_min_size_mm / mpu,
             max_gap: if dm { self.interior_max_gap_mm / mpu } else { 0.0 },
-            min_sep: if dm { self.interior_min_sep_mm / mpu } else { 0.0 },
+            cull: if dm {
+                Cull {
+                    min_sep: self.interior_min_sep_mm / mpu,
+                    max_cov: self.interior_max_coverage as u32,
+                    cell: self.interior_coverage_cell_mm / mpu,
+                    cov_stop: self.interior_coverage_stops_ray,
+                    // walked from J inward: a larger level (nearer J) shortens the line
+                    snap: self.interior_snap_to_level_sets.then_some(!self.interior_snap_to_larger_level),
+                    line_width: self.interior_line_width_mm / mpu,
+                }
+            } else {
+                Cull::default()
+            },
+            level_spacing: self.interior_level_spacing.max(0.01),
+            draw_levels: self.interior_draw_level_sets,
             priority: if dm { parse_angles(&self.interior_priority_angles) } else { Vec::new() },
             tol: self.end_tolerance_mm / mpu,
             simplify: self.simplify_tolerance_mm / mpu,
@@ -398,7 +554,20 @@ impl ExternalRaySketch {
             double_double: self.double_double,
             density_mode: self.density_mode,
             max_gap_units: if self.density_mode { self.max_gap_mm / mm_per_unit(self.scale) } else { 0.0 },
-            min_sep_units: if self.density_mode { self.min_sep_mm / mm_per_unit(self.scale) } else { 0.0 },
+            cull: if self.density_mode {
+                let mpu = mm_per_unit(self.scale);
+                Cull {
+                    min_sep: self.min_sep_mm / mpu,
+                    max_cov: self.max_coverage as u32,
+                    cell: self.coverage_cell_mm / mpu,
+                    cov_stop: self.coverage_stops_ray,
+                    snap: self.snap_to_level_sets.then_some(self.snap_to_larger_level),
+                    line_width: self.line_width_mm / mpu,
+                }
+            } else {
+                Cull::default()
+            },
+            snap_levels: if self.density_mode && self.snap_to_level_sets { self.snap_levels_per_halving } else { 0.0 },
             priority: if self.density_mode { parse_angles(&self.priority_angles) } else { Vec::new() },
             density_simplify_units: if self.density_mode {
                 self.simplify_tolerance_mm / mm_per_unit(self.scale)
@@ -564,34 +733,6 @@ impl Occupancy {
     }
 }
 
-/// Walk a ray from its J end outward, resampled at `h`, until it comes within
-/// `occ.cell` of another ray (other than those `ignore` exempts). Returns the kept
-/// part, from J outward.
-fn walk_from_j(z: &[(f64, f64)], occ: &Occupancy, id: u32, h: f64, ignore: &dyn Fn(u32) -> bool) -> Vec<(f64, f64)> {
-    let mut kept: Vec<(f64, f64)> = Vec::new();
-    let mut iter = z.iter().rev().copied().filter(|p| p.0.hypot(p.1) < CLIP);
-    let Some(mut prev) = iter.next() else { return kept };
-    if occ.conflict(prev, id, ignore) {
-        return kept;
-    }
-    kept.push(prev);
-    for p in iter {
-        let d = (p.0 - prev.0).hypot(p.1 - prev.1);
-        let n = (d / h).ceil().max(1.0) as usize;
-        for k in 1..=n {
-            let t = k as f64 / n as f64;
-            let q = (prev.0 + t * (p.0 - prev.0), prev.1 + t * (p.1 - prev.1));
-            if occ.conflict(q, id, ignore) {
-                kept.push(q);
-                return kept;
-            }
-        }
-        kept.push(p);
-        prev = p;
-    }
-    kept
-}
-
 /// Register a kept ray's points, resampled at `h`, so later rays see it.
 fn occupy(occ: &mut Occupancy, kept: &[(f64, f64)], id: u32, h: f64) {
     let mut prev = kept[0];
@@ -607,8 +748,348 @@ fn occupy(occ: &mut Occupancy, kept: &[(f64, f64)], id: u32, h: f64) {
     }
 }
 
-fn polyline_length(p: &[(f64, f64)]) -> f64 {
-    p.windows(2).map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1)).sum()
+// ── Culling (density modes) ───────────────────────────────────────────────────
+
+/// How rays are thinned in density mode (lengths in z-units). Rays are processed in
+/// priority order and walked from J outward (external) or inward (interior).
+#[derive(Clone, PartialEq, Default, Debug)]
+struct Cull {
+    /// a ray stops where it comes within this of an accepted ray (0 = off)
+    min_sep: f64,
+    /// coverage limit: at most this many rays cross one raster cell (0 = off)
+    max_cov: u32,
+    /// raster cell size of the coverage count
+    cell: f64,
+    /// a saturated cell ends the ray; else only the saturated stretch is skipped
+    cov_stop: bool,
+    /// cut points move to a level set: Some(true) the next one in the walking direction
+    /// (a ray's outer end gets longer), Some(false) the previous one. Starts after a
+    /// skipped stretch move the same way, so gaps keep their length.
+    snap: Option<bool>,
+    /// pen line width: gaps narrower than two widths are bridged, then pieces shorter
+    /// than two widths are dropped (0 = neither)
+    line_width: f64,
+}
+
+impl Cull {
+    fn active(&self) -> bool {
+        self.min_sep > 0.0 || (self.max_cov > 0 && self.cell > 0.0)
+    }
+}
+
+#[derive(Default, Debug, Clone, Copy)]
+struct CullStats {
+    full: usize,
+    cut: usize,
+    dropped: usize,
+    /// drawn pieces (more than the drawn rays when saturated stretches are skipped)
+    pieces: usize,
+    /// the same for priority rays
+    p_full: usize,
+    p_cut: usize,
+    p_drop: usize,
+}
+
+impl CullStats {
+    fn line(&self) -> String {
+        let drawn = self.full + self.cut;
+        let extra = if self.pieces > drawn { format!(" ({} pieces)", self.pieces) } else { String::new() };
+        format!("{} drawn in full, {} cut{extra}, {} dropped", self.full, self.cut, self.dropped)
+    }
+    fn prio_line(&self) -> String {
+        format!("{} in full, {} cut, {} dropped", self.p_full, self.p_cut, self.p_drop)
+    }
+}
+
+/// Cumulative arc length along a polyline.
+fn arclength(pts: &[(f64, f64)]) -> Vec<f64> {
+    let mut cum = Vec::with_capacity(pts.len());
+    let mut s = 0.0;
+    for (k, p) in pts.iter().enumerate() {
+        if k > 0 {
+            s += (p.0 - pts[k - 1].0).hypot(p.1 - pts[k - 1].1);
+        }
+        cum.push(s);
+    }
+    cum
+}
+
+/// The part of a polyline between arc lengths a ≤ b.
+fn sub_polyline(pts: &[(f64, f64)], cum: &[f64], a: f64, b: f64) -> Vec<(f64, f64)> {
+    let at = |s: f64| -> (f64, f64) {
+        let i = cum.partition_point(|&c| c <= s).clamp(1, pts.len() - 1);
+        let (p, q) = (pts[i - 1], pts[i]);
+        let len = cum[i] - cum[i - 1];
+        let t = if len > 0.0 { ((s - cum[i - 1]) / len).clamp(0.0, 1.0) } else { 0.0 };
+        (p.0 + t * (q.0 - p.0), p.1 + t * (q.1 - p.1))
+    };
+    let mut out = vec![at(a)];
+    out.extend(pts.iter().zip(cum).filter(|(_, c)| **c > a && **c < b).map(|(p, _)| *p));
+    out.push(at(b));
+    out
+}
+
+/// Where a parameter that is monotone along a polyline crosses a grid of levels.
+/// `seg(a, b)` lists the levels (id, t ∈ [0, 1]) crossed between parameter values a and
+/// b of consecutive points. Returns (level id, arc length, point), in polyline order,
+/// each level once.
+fn level_crossings(
+    pts: &[(f64, f64)],
+    cum: &[f64],
+    param: &[f64],
+    seg: &dyn Fn(f64, f64) -> Vec<(i64, f64)>,
+) -> Vec<(i64, f64, (f64, f64))> {
+    let mut out: Vec<(i64, f64, (f64, f64))> = Vec::new();
+    for k in 0..pts.len().saturating_sub(1).min(param.len().saturating_sub(1)) {
+        let mut hits = seg(param[k], param[k + 1]);
+        hits.sort_by(|x, y| x.1.total_cmp(&y.1));
+        for (id, t) in hits {
+            if out.last().is_some_and(|l| l.0 == id) {
+                continue;
+            }
+            let (p, q) = (pts[k], pts[k + 1]);
+            out.push((id, cum[k] + t * (cum[k + 1] - cum[k]), (p.0 + t * (q.0 - p.0), p.1 + t * (q.1 - p.1))));
+        }
+    }
+    out
+}
+
+/// External levels: log₂ of the potential on the grid j/n (n levels per halving),
+/// interpolated linearly in log₂ potential.
+fn external_levels(n: f64) -> impl Fn(f64, f64) -> Vec<(i64, f64)> {
+    move |a: f64, b: f64| {
+        let (lo, hi) = (a.min(b) * n, a.max(b) * n);
+        if !(hi > lo) {
+            return Vec::new();
+        }
+        (lo.ceil() as i64..=hi.floor() as i64).map(|j| (j, (j as f64 / n - a) / (b - a))).collect()
+    }
+}
+
+/// Interior levels: hyperbolic distance h from the centre on the grid j·step,
+/// interpolated linearly in |φ| = tanh(h/2) near the centre (where z is nearly linear
+/// in φ) and in h further out (where the samples are dense).
+fn interior_levels(step: f64) -> impl Fn(f64, f64) -> Vec<(i64, f64)> {
+    move |a: f64, b: f64| {
+        let (lo, hi) = (a.min(b) / step, a.max(b) / step);
+        if !(hi > lo) {
+            return Vec::new();
+        }
+        let near = a.max(b) <= 2.0;
+        let f = |h: f64| if near { (0.5 * h).tanh() } else { h };
+        (lo.ceil() as i64..=hi.floor() as i64).map(|j| (j, (f(j as f64 * step) - f(a)) / (f(b) - f(a)))).collect()
+    }
+}
+
+/// The walk's samples along a polyline: every vertex segment split into ⌈len/step⌉
+/// equal parts; `f(arc length, point)` returns false to stop.
+fn for_samples(pts: &[(f64, f64)], cum: &[f64], step: f64, f: &mut dyn FnMut(f64, (f64, f64)) -> bool) {
+    for k in 0..pts.len() {
+        let (p, q) = if k == 0 { (pts[0], pts[0]) } else { (pts[k - 1], pts[k]) };
+        let d = (q.0 - p.0).hypot(q.1 - p.1);
+        let n = if k == 0 { 1 } else { (d / step).ceil().max(1.0) as usize };
+        for m in 1..=n {
+            let t = m as f64 / n as f64;
+            let x = (p.0 + t * (q.0 - p.0), p.1 + t * (q.1 - p.1));
+            let s = if k == 0 { 0.0 } else { cum[k - 1] + t * (cum[k] - cum[k - 1]) };
+            if !f(s, x) {
+                return;
+            }
+        }
+    }
+}
+
+/// Rays accepted so far: the min-sep occupancy and the coverage raster.
+struct Culler {
+    cull: Cull,
+    occ: Occupancy,
+    cov: HashMap<(i64, i64), u32>,
+    /// walking step
+    step: f64,
+    stats: CullStats,
+}
+
+impl Culler {
+    fn new(cull: &Cull) -> Self {
+        let mut step = f64::INFINITY;
+        if cull.min_sep > 0.0 {
+            step = step.min(0.5 * cull.min_sep);
+        }
+        if cull.max_cov > 0 && cull.cell > 0.0 {
+            step = step.min(0.5 * cull.cell);
+        }
+        Culler {
+            cull: cull.clone(),
+            occ: Occupancy { cell: if cull.min_sep > 0.0 { cull.min_sep } else { 1.0 }, grid: HashMap::new() },
+            cov: HashMap::new(),
+            step,
+            stats: CullStats::default(),
+        }
+    }
+
+    fn cov_key(&self, q: (f64, f64)) -> (i64, i64) {
+        ((q.0 / self.cull.cell).floor() as i64, (q.1 / self.cull.cell).floor() as i64)
+    }
+
+    fn saturated(&self, q: (f64, f64)) -> bool {
+        self.cull.max_cov > 0 && self.cov.get(&self.cov_key(q)).is_some_and(|&n| n >= self.cull.max_cov)
+    }
+
+    /// Cull one ray: `pts` from J outward, `cum` its arc length, `levels` the ascending
+    /// arc-length positions of the snapping level sets on it. `ignore(o)`: ray o lands
+    /// with this one and never blocks it. Returns the drawn pieces (from J outward).
+    fn ray(
+        &mut self,
+        pts: &[(f64, f64)],
+        cum: &[f64],
+        levels: &[f64],
+        id: u32,
+        ignore: &dyn Fn(u32) -> bool,
+        prio: bool,
+    ) -> Vec<Vec<(f64, f64)>> {
+        let c = self.cull.clone();
+        let mut pieces: Vec<(f64, f64)> = Vec::new();
+        if pts.len() >= 2 {
+            let total = *cum.last().unwrap();
+            let mut open: Option<f64> = None;
+            let mut last_ok = 0.0;
+            let mut stopped = false;
+            {
+                let (occ, cov_ok) = (&self.occ, |x: (f64, f64)| !self.saturated(x));
+                for_samples(pts, cum, self.step, &mut |s, x| {
+                    if c.min_sep > 0.0 && occ.conflict(x, id, ignore) {
+                        // as close as min_sep allows
+                        if let Some(a) = open.take() {
+                            pieces.push((a, s));
+                        }
+                        stopped = true;
+                        return false;
+                    }
+                    if !cov_ok(x) {
+                        // end before the full cell
+                        if let Some(a) = open.take() {
+                            pieces.push((a, last_ok));
+                        }
+                        if c.cov_stop {
+                            stopped = true;
+                            return false;
+                        }
+                    } else {
+                        if open.is_none() {
+                            open = Some(s);
+                        }
+                        last_ok = s;
+                    }
+                    true
+                });
+            }
+            if !stopped {
+                if let Some(a) = open {
+                    pieces.push((a, total));
+                }
+            }
+            // keep short strokes few: continue across gaps narrower than two line widths,
+            // then drop pieces shorter than two line widths
+            if c.line_width > 0.0 {
+                let w2 = 2.0 * c.line_width;
+                let mut merged: Vec<(f64, f64)> = Vec::new();
+                for (a, b) in pieces {
+                    match merged.last_mut() {
+                        Some(last) if a - last.1 < w2 => last.1 = b,
+                        _ => merged.push((a, b)),
+                    }
+                }
+                merged.retain(|(a, b)| b - a >= w2);
+                pieces = merged;
+            }
+            // snap every cut point (ends, and starts after a skipped stretch) to the next
+            // level set in the chosen direction
+            if let (Some(extend), false) = (c.snap, levels.is_empty()) {
+                let eps = 1e-12 * (1.0 + total);
+                let next = |s: f64| levels.iter().copied().find(|&l| l >= s - eps);
+                let prev = |s: f64| levels.iter().rev().copied().find(|&l| l <= s + eps);
+                pieces = pieces
+                    .into_iter()
+                    .filter_map(|(a, b)| {
+                        let b = if b < total - eps {
+                            if extend { next(b).unwrap_or(total) } else { prev(b)? }
+                        } else {
+                            b
+                        };
+                        let a = if a > eps {
+                            if extend { next(a).unwrap_or(a) } else { prev(a).unwrap_or(0.0) }
+                        } else {
+                            a
+                        };
+                        (a < b).then_some((a, b))
+                    })
+                    .collect();
+                // pieces snapped onto the same level may touch
+                let mut merged: Vec<(f64, f64)> = Vec::new();
+                for (a, b) in pieces {
+                    match merged.last_mut() {
+                        Some(last) if a <= last.1 => last.1 = last.1.max(b),
+                        _ => merged.push((a, b)),
+                    }
+                }
+                pieces = merged;
+            }
+            // drop stubs
+            let min_len = (2.0 * c.min_sep).max(2.0 * c.line_width);
+            pieces.retain(|(a, b)| b - a >= min_len && b > a);
+            let full = pieces.len() == 1 && pieces[0].0 <= 0.0 && pieces[0].1 >= total;
+            if pieces.is_empty() {
+                self.stats.dropped += 1;
+                self.stats.p_drop += prio as usize;
+            } else if full {
+                self.stats.full += 1;
+                self.stats.p_full += prio as usize;
+            } else {
+                self.stats.cut += 1;
+                self.stats.p_cut += prio as usize;
+            }
+        } else {
+            self.stats.dropped += 1;
+            self.stats.p_drop += prio as usize;
+        }
+        self.stats.pieces += pieces.len();
+        // register
+        let polys: Vec<Vec<(f64, f64)>> = pieces.iter().map(|&(a, b)| sub_polyline(pts, cum, a, b)).collect();
+        let mut cells: Vec<(i64, i64)> = Vec::new();
+        for poly in &polys {
+            if c.min_sep > 0.0 {
+                occupy(&mut self.occ, poly, id, 0.5 * c.min_sep);
+            }
+            if c.max_cov > 0 {
+                // the snapped end points (the rest comes from the walk's samples)
+                cells.push(self.cov_key(poly[0]));
+                cells.push(self.cov_key(*poly.last().unwrap()));
+            }
+        }
+        if c.max_cov > 0 && !pieces.is_empty() {
+            // the cells of the walk's own samples inside the drawn pieces: exactly the
+            // cells the walk checked
+            let mut pi = 0;
+            for_samples(pts, cum, self.step, &mut |s, x| {
+                while pi < pieces.len() && s > pieces[pi].1 {
+                    pi += 1;
+                }
+                if pi == pieces.len() {
+                    return false;
+                }
+                if s >= pieces[pi].0 {
+                    cells.push(self.cov_key(x));
+                }
+                true
+            });
+        }
+        cells.sort_unstable();
+        cells.dedup();
+        for k in cells {
+            *self.cov.entry(k).or_insert(0) += 1;
+        }
+        polys
+    }
 }
 
 /// Density mode: choose rays so neighbouring ends on J are ≤ max_gap apart, then accept
@@ -620,6 +1101,8 @@ fn polyline_length(p: &[(f64, f64)]) -> f64 {
 struct DensityRay {
     /// polyline from far out to J, decimated to `min_step`
     z: Vec<(f64, f64)>,
+    /// log₂ of the potential at each point of `z`
+    lv: Vec<f64>,
     end: (f64, f64),
     /// |end − landing point| (0 for rays cut at a precritical point)
     gap: f64,
@@ -723,11 +1206,17 @@ impl DensityCache {
             };
             let st = &lr.set.stats;
             let (max_q, uncertified) = (st.max_q, st.uncertified > 0);
-            for (k, r) in lr.set.rays.into_iter().enumerate() {
+            for (k, mut r) in lr.set.rays.into_iter().enumerate() {
+                // decimation may have dropped the final sample: end exactly at the end
+                if !r.z.is_empty() && r.z.last() != Some(&r.end) {
+                    r.z.push(r.end);
+                    r.z_log2_potential.push(r.end_log2_potential);
+                }
                 self.rays.insert(
                     reduced(chunk_nums[k], self.d),
                     DensityRay {
                         z: r.z,
+                        lv: r.z_log2_potential,
                         end: r.end,
                         gap: lr.gap[k],
                         crashed: r.crash_level.is_some(),
@@ -839,11 +1328,9 @@ fn pullback_depth(n: u64, d: u64, prio: &[(u64, u64)]) -> Option<u32> {
 /// Returns the polylines and info lines.
 fn select_density(dc: &DensityCache, p: &RayParams) -> (Vec<Vec<(f64, f64)>>, Vec<(String, String)>) {
     let t = Instant::now();
-    let min_sep = p.min_sep_units;
-    let mut occ = Occupancy { cell: if min_sep > 0.0 { min_sep } else { 1.0 }, grid: HashMap::new() };
-    let h = if min_sep > 0.0 { 0.5 * min_sep } else { f64::INFINITY };
+    let cull = p.cull.clone();
+    let mut culler = Culler::new(&cull);
     let mut polylines: Vec<Vec<(f64, f64)>> = Vec::new();
-    let (mut n_full, mut n_cut, mut n_dropped) = (0usize, 0usize, 0usize);
     // Priority: (1) pullback depth k into `priority_angles` (others last), (2) adaptive
     // refinement depth (base fan first), (3) bit-reversed within a depth, which spreads
     // consecutive rays evenly around the circle.
@@ -855,45 +1342,42 @@ fn select_density(dc: &DensityCache, p: &RayParams) -> (Vec<Vec<(f64, f64)>>, Ve
         let depth = j_max - v2(n, j_max);
         (prio[i].unwrap_or(u32::MAX), depth, (n >> (j_max - depth)).reverse_bits())
     });
-    let (mut p_full, mut p_cut, mut p_drop) = (0usize, 0usize, 0usize);
     // Rays landing at the same point (α and its preimages carry 3 rays each in the
     // rabbit) all start there, so they would block each other at once. They never
     // cross, so they do not block each other: co-landing = ends within 2× the end
     // tolerance (each end is within the tolerance of its landing point).
     let ends: Vec<(f64, f64)> = dc.ends();
     let land_eps = 2.0 * p.end_tolerance_units;
+    let levels_of = external_levels(p.snap_levels);
     for &i in &order {
         let Some(ray) = dc.ray(i) else { continue };
-        let z = &ray.z;
-        let id = i as u32;
+        let (pts, lv): (Vec<(f64, f64)>, Vec<f64>) =
+            ray.z.iter().zip(&ray.lv).rev().filter(|(q, _)| q.0.hypot(q.1) < CLIP).map(|(q, l)| (*q, *l)).unzip();
+        if !cull.active() {
+            if pts.len() >= 2 {
+                culler.stats.full += 1;
+                culler.stats.pieces += 1;
+                culler.stats.p_full += prio[i].is_some() as usize;
+                polylines.push(exray::simplify_dp(&pts, p.density_simplify_units));
+            }
+            continue;
+        }
+        let cum = arclength(&pts);
+        let levels: Vec<f64> = if cull.snap.is_some() && p.snap_levels > 0.0 {
+            level_crossings(&pts, &cum, &lv, &levels_of).into_iter().map(|l| l.1).collect()
+        } else {
+            Vec::new()
+        };
         let my_end = ends[i];
         let co_landing = |o: u32| {
             let e = ends[o as usize];
             (e.0 - my_end.0).hypot(e.1 - my_end.1) < land_eps
         };
-        let kept = if min_sep > 0.0 {
-            walk_from_j(z, &occ, id, h, &co_landing)
-        } else {
-            z.iter().rev().copied().filter(|q| q.0.hypot(q.1) < CLIP).collect()
-        };
-        let full_len = z.iter().filter(|q| q.0.hypot(q.1) < CLIP).count();
-        if kept.len() < 2 || (min_sep > 0.0 && polyline_length(&kept) < 2.0 * min_sep) {
-            n_dropped += 1;
-            if prio[i].is_some() {
-                p_drop += 1;
-            }
-            continue;
+        for piece in culler.ray(&pts, &cum, &levels, i as u32, &co_landing, prio[i].is_some()) {
+            polylines.push(exray::simplify_dp(&piece, p.density_simplify_units));
         }
-        if min_sep > 0.0 {
-            occupy(&mut occ, &kept, id, h);
-        }
-        let full = kept.len() >= full_len;
-        if full { n_full += 1 } else { n_cut += 1 }
-        if prio[i].is_some() {
-            if full { p_full += 1 } else { p_cut += 1 }
-        }
-        polylines.push(exray::simplify_dp(&kept, p.density_simplify_units));
     }
+    let st = culler.stats;
     let mut info = dc.info();
     if !p.priority.is_empty() {
         let n_p = prio.iter().filter(|k| k.is_some()).count();
@@ -902,16 +1386,10 @@ fn select_density(dc: &DensityCache, p: &RayParams) -> (Vec<Vec<(f64, f64)>>, Ve
         info.push(("priority".into(), if n_p == 0 {
             format!("no candidate is a preimage of {list}: use a denominator divisible by their odd parts")
         } else {
-            format!(
-                "{n_p} candidates in the backward orbit of {list} (k ≤ {}): {p_full} in full, {p_cut} cut, {p_drop} dropped",
-                max_k.unwrap()
-            )
+            format!("{n_p} candidates in the backward orbit of {list} (k ≤ {}): {}", max_k.unwrap(), st.prio_line())
         }));
     }
-    info.insert(1, ("density mode".into(), format!(
-        "{} drawn in full, {} cut at min separation, {} dropped",
-        n_full, n_cut, n_dropped
-    )));
+    info.insert(1, ("density mode".into(), st.line()));
     info.push(("selection time".into(), format!("{:.2}s", t.elapsed().as_secs_f64())));
     (polylines, info)
 }
@@ -996,7 +1474,7 @@ impl App for ExternalRaySketch {
             let changed = self.cached_density.update(&params, self.draw_level_sets);
             // the selection depends only on the candidate rays, min_sep and the
             // simplify tolerance
-            let sel_key = (params.min_sep_units.to_bits(), params.density_simplify_units.to_bits(), params.priority.clone());
+            let sel_key = (params.cull.clone(), params.density_simplify_units.to_bits(), params.priority.clone(), params.snap_levels.to_bits());
             if changed || !self.cache_valid || !self.cached_params.density_mode || self.cached_select_key.as_ref() != Some(&sel_key) {
                 self.cached_select_key = Some(sel_key);
                 let (polys, info) = select_density(&self.cached_density, &params);
@@ -1019,11 +1497,9 @@ impl App for ExternalRaySketch {
             }
             origin_at_page_centre(sketch);
             sketch.scale(self.scale / 100.0);
-            sketch.color(Color::DARK_GREEN).stroke_width(0.3 * Unit::Mm);
-            for poly in self.cached_polylines.iter().chain(&self.cached_interior.polylines) {
-                if poly.len() >= 2 {
-                    sketch.polyline(poly.clone(), false);
-                }
+            self.draw_rays(sketch);
+            if !self.cached_interior.level_curves.is_empty() {
+                draw_level_sets(sketch, &self.cached_interior.level_curves);
             }
             if self.draw_level_sets {
                 // level sets through *all* candidates, in angle order: densest where the
@@ -1081,13 +1557,11 @@ impl App for ExternalRaySketch {
         origin_at_page_centre(sketch);
         sketch.scale(self.scale / 100.0);
 
-        sketch.color(Color::DARK_GREEN).stroke_width(0.3 * Unit::Mm);
-        for polyline_points in self.cached_polylines.iter().chain(&self.cached_interior.polylines) {
-            if polyline_points.len() >= 2 {
-                sketch.polyline(polyline_points.clone(), false);
-            }
-        }
+        self.draw_rays(sketch);
 
+        if !self.cached_interior.level_curves.is_empty() {
+            draw_level_sets(sketch, &self.cached_interior.level_curves);
+        }
         if self.draw_level_sets {
             let levels: Vec<Vec<Option<(f64, f64)>>> =
                 rs.level_points.iter().map(|(_, pts)| pts.iter().map(|&q| Some(q)).collect()).collect();
@@ -1125,8 +1599,11 @@ struct InteriorRequest {
     min_size: f64,
     /// density mode: bisect angles until neighbouring ends are this close (0 = off)
     max_gap: f64,
-    /// density mode: cull at this separation (0 = off)
-    min_sep: f64,
+    /// density mode: culling (default = off)
+    cull: Cull,
+    /// hyperbolic distance between the interior level sets (snapping, drawing)
+    level_spacing: f64,
+    draw_levels: bool,
     /// density mode: angles (reduced a/b) drawn first, with their backward orbits when
     /// symbolic
     priority: Vec<(u64, u64)>,
@@ -1137,6 +1614,8 @@ struct InteriorRequest {
 /// An interior ray in one component (z-units, centre → J).
 struct TracedRay {
     z: Vec<(f64, f64)>,
+    /// hyperbolic distance from the centre of each point
+    h: Vec<f64>,
     uncertified: usize,
     reached: bool,
     max_error: f64,
@@ -1148,6 +1627,7 @@ impl TracedRay {
     fn of(r: &InteriorRay) -> Self {
         TracedRay {
             z: r.z.clone(),
+            h: r.h.clone(),
             uncertified: r.uncertified,
             reached: r.reached,
             max_error: r.max_error,
@@ -1185,7 +1665,9 @@ struct InteriorCache {
     sel_info: Vec<(String, String)>,
     /// rays traced or pulled back in the last update (0 = all reused)
     traced_last: usize,
-    cull_key: Option<u64>,
+    cull_key: Option<(Cull, u64, bool)>,
+    /// interior level sets (z-units), if drawn
+    level_curves: Vec<Vec<(f64, f64)>>,
     /// drawn polylines in drawing units (z·100)
     polylines: Vec<Vec<(f64, f64)>>,
     info: Vec<(String, String)>,
@@ -1232,31 +1714,76 @@ impl InteriorCache {
             self.order_key = Some(req.priority.clone());
             self.cull_key = None;
         }
-        if self.cull_key != Some(req.min_sep.to_bits()) {
+        let cull_key = (req.cull.clone(), req.level_spacing.to_bits(), req.draw_levels);
+        if self.cull_key.as_ref() != Some(&cull_key) {
             let dd = self.sel_den;
-            let (raw, prio): (Vec<&[(f64, f64)]>, Vec<bool>) = self
+            let level_step = req.level_spacing;
+            let (raw, prio): (Vec<&TracedRay>, Vec<bool>) = self
                 .selected
                 .iter()
                 .zip(&self.sel_prio)
                 .filter_map(|(&(ci, m), k)| {
                     let (n, d) = reduced(m, dd);
-                    self.rays.get(&(ci, n, d))?.as_ref().map(|r| (r.z.as_slice(), k.is_some()))
+                    self.rays.get(&(ci, n, d))?.as_ref().map(|r| (r, k.is_some()))
                 })
                 .unzip();
-            let (polys, line, (p_full, p_cut, p_drop)) = finish_interior(&raw, &prio, req.min_sep, req.simplify, 2.0 * req.tol);
+            let (polys, st) = finish_interior(&raw, &prio, &req.cull, level_step, req.simplify, 2.0 * req.tol);
             self.polylines = polys;
             self.info = self.sel_info.clone();
-            self.info.extend(line);
+            if req.cull.active() {
+                self.info.push(("interior culling".into(), st.line()));
+            }
             if let Some((k, v)) = &self.prio_info {
-                let culled = if req.min_sep > 0.0 && v.starts_with(|c: char| c.is_ascii_digit()) {
-                    format!(": {p_full} in full, {p_cut} cut, {p_drop} dropped")
+                let culled = if req.cull.active() && v.starts_with(|c: char| c.is_ascii_digit()) {
+                    format!(": {}", st.prio_line())
                 } else {
                     String::new()
                 };
                 self.info.push((k.clone(), format!("{v}{culled}")));
             }
-            self.cull_key = Some(req.min_sep.to_bits());
+            self.level_curves = if req.draw_levels { self.interior_level_curves(level_step, req.simplify) } else { Vec::new() };
+            self.cull_key = Some(cull_key);
         }
+    }
+
+    /// The interior level sets h = k·step through all candidate rays, per component in
+    /// angle order (closed where every ray reaches the level).
+    fn interior_level_curves(&self, step: f64, simplify: f64) -> Vec<Vec<(f64, f64)>> {
+        let dd = self.sel_den;
+        let mut by_comp: Vec<Vec<u64>> = vec![Vec::new(); self.comps.len()];
+        for &(ci, m) in &self.candidates {
+            by_comp[ci].push(m);
+        }
+        let curves: Vec<Vec<(f64, f64)>> = by_comp
+            .par_iter()
+            .enumerate()
+            .flat_map_iter(|(ci, ms)| {
+                let mut ms = ms.clone();
+                ms.sort_unstable();
+                // per ray: level index → point
+                let rays: Vec<HashMap<u64, (f64, f64)>> = ms
+                    .iter()
+                    .map(|&m| {
+                        let (n, d) = reduced(m, dd);
+                        let mut lv = HashMap::new();
+                        if let Some(Some(r)) = self.rays.get(&(ci, n, d)) {
+                            let cum = arclength(&r.z);
+                            for (k, _, q) in level_crossings(&r.z, &cum, &r.h, &interior_levels(step)) {
+                                if k >= 1 {
+                                    lv.insert(k as u64, q);
+                                }
+                            }
+                        }
+                        lv
+                    })
+                    .collect();
+                let k_max = rays.iter().flat_map(|r| r.keys().copied()).max().unwrap_or(0);
+                let levels: Vec<Vec<Option<(f64, f64)>>> =
+                    (1..=k_max).map(|k| rays.iter().map(|r| r.get(&k).copied()).collect()).collect();
+                level_curves(&levels).into_iter().map(|c| exray::simplify_dp(&c, simplify)).collect::<Vec<_>>()
+            })
+            .collect();
+        curves
     }
 
     /// Choose the angles: k/N in every component, then (density mode) bisect gaps whose
@@ -1489,57 +2016,46 @@ fn ensure_interior(
     n
 }
 
-/// Cull interior rays (z-units, centre → J) like density-mode external rays: in order,
-/// each is walked from J inward until it comes within `min_sep` of an accepted interior
-/// ray. Rays ending within `land_eps` of each other (in the components beside a contact
-/// point, or at a component's root) do not block each other. Then simplify and scale to
-/// drawing units.
-/// `prio[i]`: ray i is a priority ray; the last result counts how those fared.
+/// Cull interior rays (centre → J) like density-mode external rays, walking each from J
+/// inward. `prio[i]`: ray i is a priority ray. Snapping uses the level sets
+/// h = k·`level_step`. Rays ending within `land_eps` of each other (in the components
+/// beside a contact point, or at a component's root) do not block each other. Returns
+/// the pieces simplified and in drawing units (z·100).
 fn finish_interior(
-    raw: &[&[(f64, f64)]],
+    raw: &[&TracedRay],
     prio: &[bool],
-    min_sep: f64,
+    cull: &Cull,
+    level_step: f64,
     simplify: f64,
     land_eps: f64,
-) -> (Vec<Vec<(f64, f64)>>, Option<(String, String)>, (usize, usize, usize)) {
+) -> (Vec<Vec<(f64, f64)>>, CullStats) {
     let to_drawing = |pts: &[(f64, f64)]| -> Vec<(f64, f64)> {
         exray::simplify_dp(pts, simplify).into_iter().map(|(x, y)| (x * 100.0, y * 100.0)).collect()
     };
-    if min_sep <= 0.0 {
-        return (raw.par_iter().map(|p| to_drawing(p)).collect(), None, (0, 0, 0));
+    if !cull.active() {
+        let st = CullStats { full: raw.len(), pieces: raw.len(), ..Default::default() };
+        return (raw.par_iter().map(|r| to_drawing(&r.z)).collect(), st);
     }
-    let h = 0.5 * min_sep;
-    let mut occ = Occupancy { cell: min_sep, grid: HashMap::new() };
-    let ends: Vec<(f64, f64)> = raw.iter().map(|p| *p.last().unwrap()).collect();
+    let mut culler = Culler::new(cull);
+    let ends: Vec<(f64, f64)> = raw.iter().map(|r| *r.z.last().unwrap()).collect();
     let mut kept_all = Vec::new();
-    let (mut n_full, mut n_cut, mut n_dropped) = (0usize, 0usize, 0usize);
-    let mut pc = (0usize, 0usize, 0usize);
-    for (i, z) in raw.iter().enumerate() {
-        let id = i as u32;
-        let is_p = prio.get(i).copied().unwrap_or(false);
+    for (i, r) in raw.iter().enumerate() {
         let my_end = ends[i];
         let co_landing = |o: u32| {
             let e = ends[o as usize];
             (e.0 - my_end.0).hypot(e.1 - my_end.1) < land_eps
         };
-        let kept = walk_from_j(z, &occ, id, h, &co_landing);
-        if kept.len() < 2 || polyline_length(&kept) < 2.0 * min_sep {
-            n_dropped += 1;
-            pc.2 += is_p as usize;
-            continue;
-        }
-        occupy(&mut occ, &kept, id, h);
-        if kept.len() >= z.len() {
-            n_full += 1;
-            pc.0 += is_p as usize;
+        let pts: Vec<(f64, f64)> = r.z.iter().rev().copied().collect();
+        let cum = arclength(&pts);
+        let levels: Vec<f64> = if cull.snap.is_some() {
+            let h: Vec<f64> = r.h.iter().rev().copied().collect();
+            level_crossings(&pts, &cum, &h, &interior_levels(level_step)).into_iter().map(|l| l.1).collect()
         } else {
-            n_cut += 1;
-            pc.1 += is_p as usize;
-        }
-        kept_all.push(kept);
+            Vec::new()
+        };
+        kept_all.extend(culler.ray(&pts, &cum, &levels, i as u32, &co_landing, prio.get(i).copied().unwrap_or(false)));
     }
-    let polys = kept_all.par_iter().map(|p| to_drawing(p)).collect();
-    (polys, Some(("interior culling".into(), format!("{n_full} in full, {n_cut} cut, {n_dropped} dropped"))), pc)
+    (kept_all.par_iter().map(|p| to_drawing(p)).collect(), culler.stats)
 }
 
 /// Draw level-set curves (z-units).
@@ -1586,6 +2102,14 @@ mod tests {
         app.density_mode = true;
         app.max_gap_mm = std::env::var("MAX_GAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5);
         app.min_sep_mm = std::env::var("MIN_SEP").ok().and_then(|v| v.parse().ok()).unwrap_or(0.25);
+        app.max_coverage = std::env::var("MAX_COV").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        app.coverage_cell_mm = std::env::var("COV_CELL").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5);
+        app.coverage_stops_ray = std::env::var("COV_SKIP").is_err();
+        app.snap_to_level_sets = std::env::var("SNAP").is_ok();
+        app.level_set_spacing = std::env::var("LEVELS").ok().and_then(|v| v.parse().ok()).unwrap_or(64);
+        app.line_width_mm = std::env::var("LINE_W").ok().and_then(|v| v.parse().ok()).unwrap_or(0.3);
+        app.snap_levels_per_halving = std::env::var("SNAP_N").ok().and_then(|v| v.parse().ok()).unwrap_or(64.0);
+        app.snap_to_larger_level = std::env::var("SNAP_SMALLER").is_err();
         let p = app.current_params();
         let t0 = Instant::now();
         let mut tr = DensityCache::default();
@@ -1611,9 +2135,40 @@ mod tests {
         let mpu = mm_per_unit(app.scale);
         let polys_mm: Vec<Vec<(f64, f64)>> =
             polys.iter().map(|q| q.iter().map(|&(x, y)| (x * mpu, y * mpu)).collect()).collect();
-        let x = exray::find_crossings(&polys_mm, 0.5);
-        println!("polylines {}, crossings {}", polys.len(), x.len());
-        assert!(x.is_empty());
+        if std::env::var("CROSS").is_ok() || app.max_coverage == 0 {
+            let x = exray::find_crossings(&polys_mm, 0.5);
+            println!("polylines {}, crossings {}", polys.len(), x.len());
+            assert!(x.is_empty());
+        }
+        if app.max_coverage > 0 {
+            // coverage per cell, counting each piece once
+            let cell = app.coverage_cell_mm;
+            let mut cov: HashMap<(i64, i64), u32> = HashMap::new();
+            for q in &polys_mm {
+                let mut cells: Vec<(i64, i64)> = Vec::new();
+                for w in q.windows(2) {
+                    let d = (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
+                    let frac: f64 = std::env::var("COV_SAMPLE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.25);
+                    let n = (d / (frac * cell)).ceil().max(1.0) as usize;
+                    for m in 0..=n {
+                        let t = m as f64 / n as f64;
+                        cells.push((((w[0].0 + t * (w[1].0 - w[0].0)) / cell).floor() as i64, ((w[0].1 + t * (w[1].1 - w[0].1)) / cell).floor() as i64));
+                    }
+                }
+                cells.sort_unstable();
+                cells.dedup();
+                for c in cells {
+                    *cov.entry(c).or_insert(0) += 1;
+                }
+            }
+            let mut v: Vec<u32> = cov.values().copied().collect();
+            v.sort_unstable();
+            let over = v.iter().filter(|&&n| n > app.max_coverage as u32).count();
+            println!(
+                "polylines {}, coverage: max {}, 99.9% {}, {} of {} cells over the limit {}",
+                polys.len(), v.last().unwrap(), v[v.len() * 999 / 1000], over, v.len(), app.max_coverage
+            );
+        }
         if let Ok(path) = std::env::var("DENSITY_SVG") {
             let mut svg = String::from("<svg xmlns='http://www.w3.org/2000/svg' viewBox='-150 -120 300 240' width='3000' height='2400'><rect x='-150' y='-120' width='300' height='240' fill='white'/><g fill='none' stroke='darkgreen' stroke-width='0.08'>");
             for q in &polys_mm {
@@ -1876,6 +2431,251 @@ mod tests {
         let text = format!("{:?}", ic.info);
         eprintln!("{text}");
         assert!(!text.contains("capped"), "{text}");
+    }
+
+    /// Coverage count of drawn pieces (each piece's cells once, per ray id).
+    fn coverage_of(pieces: &[(usize, Vec<(f64, f64)>)], cell: f64) -> u32 {
+        let mut cov: HashMap<(i64, i64), std::collections::HashSet<usize>> = HashMap::new();
+        for (id, poly) in pieces {
+            for w in poly.windows(2) {
+                let d = (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
+                let n = (d / (0.1 * cell)).ceil().max(1.0) as usize;
+                for m in 0..=n {
+                    let t = m as f64 / n as f64;
+                    let q = (w[0].0 + t * (w[1].0 - w[0].0), w[0].1 + t * (w[1].1 - w[0].1));
+                    cov.entry(((q.0 / cell).floor() as i64, (q.1 / cell).floor() as i64)).or_default().insert(*id);
+                }
+            }
+        }
+        cov.values().map(|v| v.len() as u32).max().unwrap_or(0)
+    }
+
+    /// A funnel of straight rays converging on (0, 1): the coverage limit holds (up to
+    /// the raster's corner cases), skipping makes pieces, and cut ends snap to levels.
+    #[test]
+    fn culler_coverage_and_snapping() {
+        let rays: Vec<Vec<(f64, f64)>> = (0..60)
+            .map(|i| {
+                let x0 = -0.3 + 0.01 * i as f64;
+                (0..=100).map(|k| {
+                    let t = k as f64 / 100.0;
+                    (x0 * (1.0 - t), t)
+                }).collect()
+            })
+            .collect();
+        let step = 0.05;
+        for (cov_stop, snap) in [(true, None), (false, None), (true, Some(true)), (true, Some(false)), (false, Some(true)), (false, Some(false))] {
+            let cull = Cull { min_sep: 0.0, max_cov: 4, cell: 0.02, cov_stop, snap, line_width: 0.0 };
+            let mut culler = Culler::new(&cull);
+            let mut drawn: Vec<(usize, Vec<(f64, f64)>)> = Vec::new();
+            for (i, pts) in rays.iter().enumerate() {
+                let cum = arclength(pts);
+                let total = *cum.last().unwrap();
+                let levels: Vec<f64> = (1..).map(|k| k as f64 * step).take_while(|&l| l < total).collect();
+                for piece in culler.ray(pts, &cum, &levels, i as u32, &|_| false, false) {
+                    if snap.is_some() {
+                        // every cut end is a level position: its distance from the J end
+                        for e in [piece[0], *piece.last().unwrap()] {
+                            let s = (e.0 - pts[0].0).hypot(e.1 - pts[0].1);
+                            let at_end = s < 1e-12 || (s - total).abs() < 1e-12;
+                            let k = (s / step).round();
+                            assert!(at_end || (s - k * step).abs() < 1e-9, "end at s = {s} not on a level");
+                        }
+                    }
+                    drawn.push((i, piece));
+                }
+            }
+            let st = culler.stats;
+            let max = coverage_of(&drawn, cull.cell);
+            eprintln!("stop {cov_stop}, snap {snap:?}: {}, max coverage {max}", st.line());
+            assert!(st.cut > 0);
+            // snapping moves cut points into full cells, except when it only shortens
+            // (stop mode, smaller level); +1 for corners between the walk's samples
+            if snap.is_none() || (cov_stop && snap == Some(false)) {
+                assert!(max <= cull.max_cov + 1, "coverage {max}");
+            }
+            if !cov_stop {
+                assert!(st.pieces >= st.full + st.cut);
+            }
+        }
+    }
+
+    /// Line width: gaps narrower than two widths are bridged, pieces shorter than two
+    /// widths dropped, so skipping makes far fewer strokes.
+    #[test]
+    fn culler_line_width_limits_short_strokes() {
+        let rays: Vec<Vec<(f64, f64)>> = (0..60)
+            .map(|i| {
+                let x0 = -0.3 + 0.01 * i as f64;
+                (0..=100).map(|k| {
+                    let t = k as f64 / 100.0;
+                    (x0 * (1.0 - t), t)
+                }).collect()
+            })
+            .collect();
+        let run = |w: f64| {
+            let cull = Cull { min_sep: 0.0, max_cov: 4, cell: 0.02, cov_stop: false, snap: None, line_width: w };
+            let mut culler = Culler::new(&cull);
+            let mut out: Vec<Vec<Vec<(f64, f64)>>> = Vec::new();
+            for (i, pts) in rays.iter().enumerate() {
+                let cum = arclength(pts);
+                out.push(culler.ray(pts, &cum, &[], i as u32, &|_| false, false));
+            }
+            (out, culler.stats)
+        };
+        let (_, plain) = run(0.0);
+        let w = 0.01;
+        let (out, st) = run(w);
+        eprintln!("pieces: {} without, {} with line width {w}", plain.pieces, st.pieces);
+        assert!(st.pieces < plain.pieces);
+        for (i, pieces) in out.iter().enumerate() {
+            let start = rays[i][0];
+            let s = |q: (f64, f64)| (q.0 - start.0).hypot(q.1 - start.1);
+            for p in pieces {
+                assert!(s(*p.last().unwrap()) - s(p[0]) >= 2.0 * w - 1e-12, "short piece");
+            }
+            for g in pieces.windows(2) {
+                assert!(s(g[1][0]) - s(*g[0].last().unwrap()) >= 2.0 * w - 1e-12, "narrow gap");
+            }
+        }
+    }
+
+    /// External density mode with a coverage limit and snapping on the rabbit: cut ends
+    /// lie on traced level-set points, nothing crosses.
+    #[test]
+    fn density_coverage_snaps_to_level_sets() {
+        let mut app = ExternalRaySketch::default();
+        app.denominator = 64;
+        (app.c_real, app.c_imaginary) = (-0.1226, 0.7449);
+        app.scale = 100.0;
+        app.density_mode = true;
+        app.max_gap_mm = 1.0;
+        app.min_sep_mm = 0.0;
+        app.max_coverage = 3;
+        app.coverage_cell_mm = 0.5;
+        app.snap_to_level_sets = true;
+        app.snap_levels_per_halving = 16.0;
+        for (stop, larger) in [(true, true), (false, false)] {
+            app.coverage_stops_ray = stop;
+            app.snap_to_larger_level = larger;
+            let p = app.current_params();
+            let mut dc = DensityCache::default();
+            dc.update(&p, false);
+            let (polys, info) = select_density(&dc, &p);
+            let text = format!("{info:?}");
+            eprintln!("{text}");
+            assert!(text.contains(" cut"), "{text}");
+            // every candidate's crossings of the snapping levels
+            let cell = 1e-3;
+            let mut grid: HashMap<(i64, i64), Vec<(f64, f64)>> = HashMap::new();
+            for i in 0..dc.nums.len() {
+                let r = dc.ray(i).unwrap();
+                assert_eq!(r.z.len(), r.lv.len());
+                let (pts, lv): (Vec<(f64, f64)>, Vec<f64>) =
+                    r.z.iter().zip(&r.lv).rev().filter(|(q, _)| q.0.hypot(q.1) < CLIP).map(|(q, l)| (*q, *l)).unzip();
+                assert!(lv.windows(2).all(|w| w[0] <= w[1]), "potential increases outward");
+                let cum = arclength(&pts);
+                for (_, _, q) in level_crossings(&pts, &cum, &lv, &external_levels(16.0)) {
+                    grid.entry(((q.0 / cell).floor() as i64, (q.1 / cell).floor() as i64)).or_default().push(q);
+                }
+            }
+            let near = |e: (f64, f64), pts: &[(f64, f64)], eps: f64| pts.iter().any(|q| (q.0 - e.0).hypot(q.1 - e.1) < eps);
+            let near_level = |e: (f64, f64)| {
+                let (kx, ky) = ((e.0 / cell).floor() as i64, (e.1 / cell).floor() as i64);
+                (-1..=1).any(|dx| (-1..=1).any(|dy| grid.get(&(kx + dx, ky + dy)).is_some_and(|v| near(e, v, 1e-9))))
+            };
+            let ends = dc.ends();
+            let mut checked = 0;
+            for poly in &polys {
+                for e in [poly[0], *poly.last().unwrap()] {
+                    let at_j = near(e, &ends, 1e-9);
+                    // the last sample inside the clip radius (samples are far apart there)
+                    let at_clip = e.0.hypot(e.1) > 0.9 * CLIP;
+                    if !at_j && !at_clip {
+                        if !near_level(e) {
+                            let dj = ends.iter().map(|q| (q.0 - e.0).hypot(q.1 - e.1)).fold(f64::INFINITY, f64::min);
+                            let dl = grid.values().flatten().map(|q| (q.0 - e.0).hypot(q.1 - e.1)).fold(f64::INFINITY, f64::min);
+                            panic!("cut end {e:?} not on a level set: nearest J end {dj:.2e}, nearest level point {dl:.2e}, stop {stop}, poly len {}", poly.len());
+                        }
+                        checked += 1;
+                    }
+                }
+            }
+            assert!(checked > 10, "{checked} cut ends");
+            let mpu = mm_per_unit(app.scale);
+            let mm: Vec<Vec<(f64, f64)>> = polys.iter().map(|q| q.iter().map(|&(x, y)| (x * mpu, y * mpu)).collect()).collect();
+            assert!(exray::find_crossings(&mm, 0.5).is_empty());
+            if std::env::var("INTERIOR_SVG").is_ok() {
+                let d: Vec<Vec<(f64, f64)>> = polys.iter().map(|q| q.iter().map(|&(x, y)| (x * 100.0, y * 100.0)).collect()).collect();
+                write_interior_svg(&format!("coverage_ext_{stop}"), &d, &[]);
+            }
+        }
+    }
+
+    /// Interior density mode with a coverage limit and snapping: cut ends lie on the
+    /// interior level sets; the level sets can be drawn.
+    #[test]
+    fn interior_coverage_snaps_to_level_sets() {
+        let mut app = ExternalRaySketch::default();
+        (app.c_real, app.c_imaginary) = (-0.1, 0.7);
+        app.scale = 150.0;
+        app.interior_denominator = 8;
+        app.interior_depth = 2;
+        app.interior_min_size_mm = 1.0;
+        app.interior_density_mode = true;
+        app.interior_max_gap_mm = 0.3;
+        app.interior_min_sep_mm = 0.0;
+        app.interior_max_coverage = 4;
+        app.interior_coverage_cell_mm = 0.4;
+        app.interior_snap_to_level_sets = true;
+        app.interior_level_spacing = 0.7;
+        app.interior_draw_level_sets = true;
+        let mut ic = InteriorCache::default();
+        for (stop, larger) in [(true, false), (false, true)] {
+            app.interior_coverage_stops_ray = stop;
+            app.interior_snap_to_larger_level = larger;
+            ic.update(&app.interior_request());
+            let text = format!("{:?}", ic.info);
+            eprintln!("{text}");
+            assert!(text.contains("interior culling") && text.contains(" cut"), "{text}");
+            assert!(!ic.level_curves.is_empty());
+            // all level crossings (J → centre, as culled), centres and J ends
+            let mut ok: Vec<(f64, f64)> = Vec::new();
+            for r in ic.rays.values().flatten() {
+                assert_eq!(r.z.len(), r.h.len());
+                ok.push(r.z[0]);
+                ok.push(*r.z.last().unwrap());
+                let pts: Vec<(f64, f64)> = r.z.iter().rev().copied().collect();
+                let h: Vec<f64> = r.h.iter().rev().copied().collect();
+                let cum = arclength(&pts);
+                ok.extend(level_crossings(&pts, &cum, &h, &interior_levels(0.7)).into_iter().map(|l| l.2));
+            }
+            let mut grid: HashMap<(i64, i64), Vec<(f64, f64)>> = HashMap::new();
+            let cell = 1e-3;
+            for q in &ok {
+                grid.entry(((q.0 / cell).floor() as i64, (q.1 / cell).floor() as i64)).or_default().push(*q);
+            }
+            for poly in &ic.polylines {
+                for e in [poly[0], *poly.last().unwrap()] {
+                    let e = (e.0 / 100.0, e.1 / 100.0);
+                    let (kx, ky) = ((e.0 / cell).floor() as i64, (e.1 / cell).floor() as i64);
+                    let hit = (-1..=1).any(|dx| (-1..=1).any(|dy| {
+                        grid.get(&(kx + dx, ky + dy)).is_some_and(|v| v.iter().any(|q| (q.0 - e.0).hypot(q.1 - e.1) < 1e-9))
+                    }));
+                    assert!(hit, "piece end {e:?} is not on a level set, centre or J end");
+                }
+            }
+            let mpu = mm_per_unit(app.scale);
+            let mm: Vec<Vec<(f64, f64)>> = ic.polylines.iter().map(|q| q.iter().map(|&(x, y)| (x * mpu / 100.0, y * mpu / 100.0)).collect()).collect();
+            // extending into the centre (no level set below the innermost one) lets
+            // rays converge closer than the simplify tolerance there; nowhere else
+            for c in exray::find_crossings(&mm, 0.5) {
+                let d = ic.comps.iter().map(|k| (k.centre.re * mpu - c.2.0).hypot(k.centre.im * mpu - c.2.1)).fold(f64::INFINITY, f64::min);
+                assert!(!larger && d < 1.0, "crossing {d:.3} mm from the nearest centre");
+            }
+            let lv: Vec<Vec<(f64, f64)>> = ic.level_curves.iter().map(|c| c.iter().map(|&(x, y)| (x * 100.0, y * 100.0)).collect()).collect();
+            write_interior_svg(&format!("coverage_int_{stop}"), &lv, &ic.polylines);
+        }
     }
 
     /// Density mode: which parameter changes reuse the cached rays.

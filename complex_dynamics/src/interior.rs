@@ -279,6 +279,10 @@ pub struct InteriorRay {
     pub s: f64,
     /// Points from the component's centre outward
     pub z: Vec<(f64, f64)>,
+    /// Hyperbolic distance from the centre of each point (|φ| = tanh(h/2)). Every
+    /// multiple of `hyp_step` up to the end is a sample, so the points with h = k·step
+    /// lie exactly on the level sets |φ| = tanh(k·step/2).
+    pub h: Vec<f64>,
     /// Koebe upper bound on the distance from the last point to J
     pub dist_upper: f64,
     /// `end_distance` was reached before `max_hyp`
@@ -996,6 +1000,7 @@ impl InteriorMap {
         Ok(InteriorRay {
             s: ray.s,
             z: z.iter().map(|w| (w.re, w.im)).collect(),
+            h: ray.h.clone(),
             dist_upper: d[last].norm() * (1.0 + rel[last]) * one_minus_abs2(ray.top[last].v),
             reached: ray.reached,
             samples: ray.samples,
@@ -1233,9 +1238,11 @@ impl Walk<'_> {
         let mut prev = self.origin_sample();
         let mut h_prev = 0.0;
         out.z.push((prev.z[0].re, prev.z[0].im));
+        out.h.push(0.0);
         out.top.push(Self::top(&prev));
         loop {
-            let h_target = (h_prev + cfg.hyp_step).min(h_end);
+            // the next multiple of the step, so the grid survives bisected steps
+            let h_target = (((h_prev / cfg.hyp_step + 1e-9).floor() + 1.0) * cfg.hyp_step).min(h_end);
             let mut h_try = h_target;
             let mut q;
             loop {
@@ -1254,6 +1261,7 @@ impl Walk<'_> {
             out.samples += 1;
             self.refine(&mut prev, h_prev, &mut q, h_try, start, cfg, &mut out, 0);
             out.z.push((q.z[0].re, q.z[0].im));
+            out.h.push(h_try);
             out.top.push(Self::top(&q));
             out.max_error = out.max_error.max(q.e[0]);
             h_prev = h_try;
@@ -1302,6 +1310,7 @@ impl Walk<'_> {
         }
         self.refine(p, hp, &mut m, hm, start, cfg, out, depth + 1);
         out.z.push((zm.re, zm.im));
+        out.h.push(hm);
         out.top.push(Self::top(&m));
         out.max_error = out.max_error.max(m.e[0]);
         self.refine(&mut m, hm, q, hq, start, cfg, out, depth + 1);
