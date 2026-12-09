@@ -19,7 +19,8 @@ column links to a sample render collected in [`reference/`](reference/).
 | <a href="reference/epitrochoid.svg"><img src="reference/epitrochoid.svg" width="300"></a> | [epitrochiod](epitrochiod/) | whiskers (Rust) | Spirograph-style epitrochoids/hypotrochoids pushed to extremes: many pen-radius variants overlaid with independent rotation and tiled across a grid, decomposing dense near-solid forms into lighter, emergent shapes. |
 | <a href="reference/Game%20of%20Life.svg"><img src="reference/Game%20of%20Life.svg" width="300"></a> | [Game of Life](Game%20of%20Life/) | vsketch | Conway's Life (or HighLife) as an isometric voxel stack, one generation per slice along the time axis; named patterns, custom patterns or random soups, with per-face `penfill` fills and age-based colouring. |
 | | [floorplan](floorplan/) | vsketch | Procedurally generated Minoan-ruin mazes, voxelised and eroded into ruins, rendered as isometric pen plots (optionally on a noise terrain). |
-| <a href="reference/Lsys.svg"><img src="reference/Lsys.svg" width="300"></a> | [L-Systems](L-Systems/) | vsketch | Grows L-systems (Lindenmayer systems) from rewrite rules and draws them with a turtle; presets for classic fractals and branching plants. Also `ASFT`, an almost-space-filling tree with fixed rules and randomised RGBK/CMYK pen assignment, sharing `lsys_common`. |
+| <a href="reference/Lsys.svg"><img src="reference/Lsys.svg" width="300"></a> | [Lsys](L-Systems/Lsys/) | vsketch | Grows L-systems (Lindenmayer systems) from rewrite rules and draws them with a turtle; presets for classic fractals and branching plants. Shares the turtle/rewrite core in `L-Systems/lsys_common`. |
+| <a href="reference/ASFT.svg"><img src="reference/ASFT.svg" width="300"></a> | [ASFT](L-Systems/ASFT/) | vsketch | An almost-space-filling tree: an L-system with fixed rules whose branches nearly tile the plane, with randomised RGBK/CMYK pen assignment. Shares `L-Systems/lsys_common` with Lsys. |
 | <a href="reference/lovecraftian%20gasket.svg"><img src="reference/lovecraftian%20gasket.svg" width="300"></a> | [lovecraftian gasket](lovecraftian%20gasket/) | vsketch | Fills an Apollonian circle packing and renders each circle as a manga-style eye or a tooth-studded orifice, with a CMA-ES arrangement search. |
 | <a href="reference/modulo_multiplication.svg"><img src="reference/modulo_multiplication.svg" width="300"></a> | [modulo_multiplication](modulo_multiplication/) | vsketch | Times-table / modular-multiplication chord patterns on a circle (cardioids, roses), plus a comparison grid and a Voronoi-of-intersections variant. |
 | <a href="reference/rolling_circles.svg"><img src="reference/rolling_circles.svg" width="300"></a> | [rolling_circles](rolling_circles/) | whiskers (Rust) | Traces the curve of a pen on the last of a chain of circles rolling without slipping — epitrochoids generalised from two circles to N. |
@@ -61,7 +62,3 @@ Undocumented yet; noted here so they don't get lost.
 - **grid** — Rust library — exhaustive squared-square dissection search (used by `tree-rings` for tiling).
 - **pens** — data — shared vpype / DrawingBot pen-config TOMLs consumed via `penfill.load_pens`; `pens/calibration/` holds measured data written by `colorcal`.
 
-## Ideas
-
-* Space filling curves for half-toning, randomize substitition
-* Monochrome CRT filter with scan lines, shadow mask and distortion caused by the shape of the CRT. Input would be an already half-toned BW image.
