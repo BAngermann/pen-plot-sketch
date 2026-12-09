@@ -2,10 +2,12 @@
 
 Each sketch in this folder visualises the same underlying structure: connect point `i` on a circle to point `(i × multiplier) mod n`. Varying `n` and `multiplier` produces cardioids, roses, and other envelope patterns familiar from times-table drawings.
 
-The two sketches approach that structure from different directions:
+The sketches approach that structure from different directions:
 
 - **`modulo_multiplication_01`** — a single multiplication table at high resolution. Fix `n` and `multiplier`, then explore the geometry deeply: straight chords, hyperbolic geodesics, circle inversion, clipping. Good for producing a finished piece from one particular table.
 - **`modulo_multiplication_01_b`** — a generative multiples grid. Sweep ranges of `n` and `multiplier` simultaneously to see many tables at once and spot patterns across them (symmetries, duplicates, families of shapes).
+- **`modulo_multiplication_02`** — non-overlapping circles centred on the chord intersection points, either half the nearest-neighbour distance or grown until each touches a neighbour. The chords themselves are not drawn.
+- **`modulo_multiplication_03`** — a Voronoi diagram seeded at the chord intersections, with optional pattern fills.
 
 ---
 
@@ -117,6 +119,61 @@ When the hex grid packs circles tangent (zero plot margins), the curvilinear-tri
 | `show_guides` | False | Draw a centre-line guide that bisects the longer page dimension (or both axes for a square page); useful when plotting a large format in two passes on a smaller plotter |
 
 ---
+
+## `modulo_multiplication_02` — circles at chord intersections
+
+Instead of drawing the chords themselves, this sketch finds every point where two chords cross inside the boundary circle and draws a circle centred on each one. The chords never appear in the output; the pattern emerges from the circles alone.
+
+How it works:
+
+1. Build the `n` chords from point `i` to `(i × multiplier) mod n`.
+2. Intersect every pair of chords (vectorised segment–segment test). Pairs that share an endpoint, are parallel, or are degenerate are skipped, and intersection points closer than `1e-9 × r` (several chords through one point) are merged.
+3. Give each intersection a radius according to `circle_mode` (below) and draw the circle.
+4. Label `n` (bottom left) and the multiplier as `x=…` (bottom right).
+
+The number of intersection points is printed to the console. Intersection finding is O(n²) in numpy and the neighbour searches use a scipy KD-tree, so `n` in the hundreds is quick.
+
+### Circle modes
+
+- **`half_nn`** (default): find the distance `d` to the nearest *other* intersection or boundary point and use radius `d/2`. Two circles' radii never add up to more than the distance between their centres, so circles never overlap. They touch only when two points are each other's nearest neighbour; elsewhere gaps remain. Circles are small where intersections crowd together and large where they are sparse. `boundary` is ignored in this mode.
+- **`grow`**: all circles grow at the same rate, and each one stops as soon as it touches another circle or the boundary. Circles still never overlap, but now every circle touches at least one neighbour (or the boundary), and each radius lies between `d/2` and `d`. Because all circles grow together, circles that are images of each other under the pattern's symmetries end up the same size, so mirror and rotational symmetry are kept.
+
+In `grow` mode, `boundary` decides what stops circles near the edge:
+
+| `boundary` | Effect |
+|------------|--------|
+| `wall` (default) | Circles stay inside the boundary circle and may stop against it |
+| `points` | The `n` boundary points act as zero-size obstacles, as in `half_nn` |
+| `none` | Only other circles stop growth, so every circle touches another circle; circles near the edge may extend outside the boundary |
+
+The geometry lives in [`circle_geometry.py`](modulo_multiplication_02/circle_geometry.py) and is tested in `modulo_multiplication_02/tests/` (run `~/.local/pipx/venvs/vsketch/bin/python -m unittest discover tests` from `modulo_multiplication_02/`).
+
+`finalize` runs vpype `linemerge linesimplify reloop linesort` to tidy the output for plotting.
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `r` | 4.0 | Radius of the boundary circle (cm) |
+| `n` | 10 | Number of points on the circle |
+| `multiplier` | 8 | Each point `i` connects to `(i × multiplier) mod n` |
+| `circle_mode` | `half_nn` | `half_nn` or `grow`, see above |
+| `boundary` | `wall` | What stops growth at the edge in `grow` mode: `wall`, `points` or `none` |
+
+The boundary circle itself is not drawn.
+
+### Display
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `show_text` | True | Draw `n` and `multiplier` labels |
+| `text_size` | 0.25 | Label font size (cm) |
+| `text_offset_x/y` | 0.0 | Nudge label position |
+
+### Page & layout
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `page_size` | "10cmx10cm" | Page size |
+| `landscape` | False | Swap the page's width and height |
+| `pen_width` | 0.3 | Pen width (mm); sets vsketch's stroke width |
+| `offset_x/y` | 0.0 | Shift the diagram from page centre (cm) |
 
 ---
 

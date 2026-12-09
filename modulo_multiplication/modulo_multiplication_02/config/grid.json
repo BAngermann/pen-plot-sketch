@@ -1,1 +1,1 @@
-{"r": 4.0, "multiplier": 79, "n": 160, "__seed__": 0}
+{"r": 4.0, "multiplier": 79, "n": 160, "circle_mode": "half_nn", "boundary": "wall", "page_size": "10cmx10cm", "landscape": false, "offset_x": 0.0, "offset_y": 0.0, "show_text": true, "text_size": 0.25, "text_offset_x": 0.0, "text_offset_y": 0.0, "__seed__": 0}
