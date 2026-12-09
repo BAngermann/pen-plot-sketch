@@ -14,6 +14,8 @@ column links to a sample render collected in [`reference/`](reference/).
 |---------|--------|-----------|---------------|
 | <a href="reference/boxes.svg"><img src="reference/boxes.svg" width="300"></a> | [boxes](boxes/) | vsketch | Recursively subdivides a rectangle (randomised guillotine split) and fills each box with solid / hatch / glyph patterns. Doubles as the testbed for the `penfill` library. |
 | <a href="reference/crack.svg"><img src="reference/crack.svg" width="300"></a> | [crack](crack/) | vsketch | A solid-fill spin-off of `boxes`: guillotine-split shards coloured per side, with a jagged crack deleted from the top edge to the bottom edge (widening when it runs long). |
+| <a href="reference/rays.svg"><img src="reference/rays.svg" width="300"></a> | [complex_dynamics: rays](complex_dynamics/#rays-external-rays-of-a-julia-set) | whiskers (Rust) | External and interior rays of quadratic Julia sets z² + c, traced by a certified engine so each ray ends within 0.05 mm of its landing point without crossings. A density mode, coverage capping and level-set snapping make it suited to light pens and heavy overplotting. Presets for the rabbit, airplane, dendrite and more. |
+| | [complex_dynamics: laminations](complex_dynamics/#laminations-σ₂-invariant-laminations) | whiskers (Rust) | σ₂-invariant laminations of the disk in exact rational arithmetic (satellite bulbs, Misiurewicz parameters, formal matings), drawn as chords or hyperbolic arcs and optionally pushed onto the dynamical plane around the Julia set. |
 | <a href="reference/epitrochoid.svg"><img src="reference/epitrochoid.svg" width="300"></a> | [epitrochiod](epitrochiod/) | whiskers (Rust) | Spirograph-style epitrochoids/hypotrochoids pushed to extremes: many pen-radius variants overlaid with independent rotation and tiled across a grid, decomposing dense near-solid forms into lighter, emergent shapes. |
 | <a href="reference/Game%20of%20Life.svg"><img src="reference/Game%20of%20Life.svg" width="300"></a> | [Game of Life](Game%20of%20Life/) | vsketch | Conway's Life (or HighLife) as an isometric voxel stack, one generation per slice along the time axis; named patterns, custom patterns or random soups, with per-face `penfill` fills and age-based colouring. |
 | | [floorplan](floorplan/) | vsketch | Procedurally generated Minoan-ruin mazes, voxelised and eroded into ruins, rendered as isometric pen plots (optionally on a noise terrain). |
@@ -56,7 +58,6 @@ Undocumented yet; noted here so they don't get lost.
 - **PlotterTest** — vsketch — plotter test sketch.
 - **Random_Takagi** — vsketch — randomised Takagi variant.
 - **asemic-writing** — whiskers (Rust workspace: `asemic-core`, `glyph-editor`, `word-composer`) — generative asemic glyphs / writing.
-- **complex_dynamics** — whiskers (Rust) — complex-dynamics external/internal rays, laminations, and a PCF finder.
 - **grid** — Rust library — exhaustive squared-square dissection search (used by `tree-rings` for tiling).
 - **pens** — data — shared vpype / DrawingBot pen-config TOMLs consumed via `penfill.load_pens`; `pens/calibration/` holds measured data written by `colorcal`.
 
