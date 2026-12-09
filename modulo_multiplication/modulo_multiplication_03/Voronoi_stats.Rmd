@@ -1,0 +1,251 @@
+---
+title: "Voronoi stats"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    code_folding: hide
+date: "2026-06-14"
+params:
+  survey_file: "voronoi_survey.tsv"
+  radius_cm: 9         # sketch `r` the areas are converted to (survey runs at r = 4)
+  min_q1_area_cm2: 0.02   # lower quartile of cell area must be at least this (≈ 1.4 mm square)
+  max_q3_area_cm2: 2.0    # upper quartile of cell area must be at most this
+  max_spread: 20          # area_q3 / area_q1 at most this
+  min_cells: 30           # at least this many bounded cells
+  min_cells_per_count: 3  # a chord count only "counts" towards the span with this many cells
+  min_n_counts: 4         # require at least this many distinct chord counts
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.width = 9, fig.height = 7)
+library(tidyverse)
+library(DT)
+library(plotly)
+```
+
+Goal: find `(n, multiplier)` settings for `sketch_modulo_multiplication_03.py`
+whose Voronoi diagram is likely to plot well:
+
+- no cells so small that fills turn into blobs, and no huge empty cells,
+- many different chord counts (k chords through the seed of a cell), so a
+  fill-by-count gives many distinct styles.
+
+## Load the survey
+
+```{r load}
+if (!file.exists(params$survey_file)) {
+  stop(
+    "Survey file '", params$survey_file, "' not found (looked in ", getwd(), ").\n",
+    "Create it by running, from modulo_multiplication/modulo_multiplication_03:\n\n",
+    "    python voronoi_survey.py voronoi_survey.tsv\n\n",
+    "It surveys every n in 5..250 and multiplier in 2..n-1 (about 30k pairs, a few minutes) ",
+    "and needs numpy and scipy.",
+    call. = FALSE
+  )
+}
+
+raw <- read_tsv(params$survey_file, show_col_types = FALSE)
+```
+
+The survey works at radius 4 and always adds the n circle points as seeds
+(`add_circle = True`). Areas scale with r², so convert them to cm² at the
+sketch radius (r = `r params$radius_cm` cm):
+
+```{r convert}
+area_scale <- (params$radius_cm / 4)^2
+
+raw <- raw %>%
+  mutate(across(starts_with("area_"), ~ .x * area_scale))
+```
+
+## Per-setting summary
+
+One row per `(n, multiplier)`. Chord-count diversity is measured three ways:
+
+- `max_count`: highest number of chords through one seed,
+- `n_counts`: distinct chord counts with at least `r params$min_cells_per_count` cells,
+- `eff_counts`: exp(Shannon entropy) of the count histogram, i.e. the number of
+  equally common counts it is worth. A setting where 99 % of cells have k = 2
+  scores near 1 even if `max_count` is large.
+
+```{r summary}
+inverse_mod <- function(m, n) {
+  k <- which((m * seq_len(n - 1)) %% n == 1)
+  if (length(k) == 0) NA_integer_ else as.integer(k[1])
+}
+
+settings <- raw %>%
+  group_by(n, multiplier, n_bounded, n_unbounded,
+           area_min, area_q1, area_median, area_q3, area_max) %>%
+  summarise(
+    max_count  = max(chord_count),
+    n_counts   = sum(n_cells_at_count >= params$min_cells_per_count),
+    eff_counts = { p <- n_cells_at_count / sum(n_cells_at_count); exp(-sum(p * log(p))) },
+    share_k2   = sum(n_cells_at_count[chord_count == 2]) / sum(n_cells_at_count),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    spread    = area_q3 / area_q1,
+    m_inverse = map2_int(multiplier, n, inverse_mod),
+    gcd_nm    = map2_int(n, multiplier, \(a, b) { while (b > 0) { t <- b; b <- a %% b; a <- t }; as.integer(a) })
+  )
+
+nrow(settings)
+```
+
+A multiplier m and its inverse m⁻¹ (mod n) draw the same set of chords
+(`{i, m·i}` with `i = m⁻¹·j` is `{m⁻¹·j, j}`), so their diagrams are identical.
+Keep only the smaller of each pair:
+
+```{r dedupe}
+settings <- settings %>%
+  filter(is.na(m_inverse) | multiplier <= m_inverse)
+
+nrow(settings)
+```
+
+Presets saved from the sketch, to see where known-good pictures fall:
+
+```{r presets}
+presets <- tibble(path = list.files("config", pattern = "\\.json$", full.names = TRUE)) %>%
+  mutate(
+    name = tools::file_path_sans_ext(basename(path)),
+    cfg  = map(path, jsonlite::read_json),
+    n    = map_int(cfg, "n"),
+    multiplier = map_int(cfg, "multiplier")
+  ) %>%
+  select(name, n, multiplier) %>%
+  # map onto the canonical (smaller) member of the inverse pair
+  mutate(multiplier = pmin(multiplier, map2_int(multiplier, n, inverse_mod), na.rm = TRUE)) %>%
+  left_join(settings, by = c("n", "multiplier"))
+
+presets %>% select(name, n, multiplier, n_bounded, area_q1, area_median, area_q3,
+                   spread, max_count, n_counts, eff_counts) %>%
+  knitr::kable(digits = 3)
+```
+
+## Overview maps
+
+Each pixel is one `(n, multiplier)`; blank pixels are inverse duplicates or
+degenerate settings.
+
+```{r map-helper}
+map_plot <- function(df, var, title, log = FALSE) {
+  d <- df %>%
+    transmute(n, multiplier, value = {{ var }},
+              z = if (log) log10(value) else value,
+              hover = sprintf("n = %d<br>x = %d<br>%s = %s",
+                              n, multiplier, title, signif(value, 3)))
+
+  colorbar <- list(title = "")
+  if (log) {
+    tv <- pretty(range(d$z, na.rm = TRUE))
+    colorbar$tickvals <- tv
+    colorbar$ticktext <- signif(10^tv, 2)
+  }
+
+  plot_ly() %>%
+    add_heatmap(data = d, x = ~n, y = ~multiplier, z = ~z,
+                text = ~hover, hoverinfo = "text",
+                colorscale = "Viridis", colorbar = colorbar) %>%
+    add_markers(data = presets, x = ~n, y = ~multiplier,
+                text = ~sprintf("%s<br>n = %d<br>x = %d", name, n, multiplier),
+                hoverinfo = "text", showlegend = FALSE,
+                marker = list(symbol = "circle-open", color = "red",
+                              size = 10, line = list(width = 2))) %>%
+    layout(title = title,
+           xaxis = list(title = "n"),
+           yaxis = list(title = "multiplier", scaleanchor = "x"),
+           plot_bgcolor = "#e5e5e5")
+}
+```
+
+```{r maps}
+map_plot(settings, n_bounded, "Bounded cells", log = TRUE)
+map_plot(settings, area_median, "Median area (cm²)", log = TRUE)
+map_plot(settings, spread, "Area spread Q3/Q1", log = TRUE)
+map_plot(settings, eff_counts, "Effective chord counts")
+map_plot(settings, max_count, "Max chords through a seed", log = TRUE)
+```
+
+## Area vs. diversity
+
+```{r scatter}
+scatter <- settings %>%
+  ggplot(aes(area_q1, eff_counts, colour = log10(spread),
+             text = sprintf("n = %d<br>x = %d", n, multiplier))) +
+  geom_point(size = 0.6, alpha = 0.6) +
+  geom_vline(xintercept = params$min_q1_area_cm2, linetype = "dashed") +
+  geom_point(data = presets, colour = "red", size = 3, shape = 21, stroke = 1.2,
+             aes(text = sprintf("%s<br>n = %d<br>x = %d", name, n, multiplier))) +
+  geom_text(data = presets, aes(label = name), colour = "red",
+            nudge_y = 0.08, size = 3, inherit.aes = TRUE) +
+  scale_x_log10() +
+  scale_colour_viridis_c() +
+  labs(x = "Area Q1 (cm²)", y = "Effective number of chord counts",
+       colour = "log10 spread") +
+  theme_minimal()
+
+ggplotly(scatter, tooltip = "text") %>% toWebGL()
+```
+
+## Candidates
+
+Filter by the thresholds in the YAML header, then rank by chord-count
+diversity. Change the `params` (or knit with parameters) to tighten or relax.
+
+```{r filter}
+candidates <- settings %>%
+  filter(
+    n_bounded >= params$min_cells,
+    area_q1   >= params$min_q1_area_cm2,
+    area_q3   <= params$max_q3_area_cm2,
+    spread    <= params$max_spread,
+    n_counts  >= params$min_n_counts
+  ) %>%
+  arrange(desc(eff_counts), desc(n_counts), desc(max_count))
+
+nrow(candidates)
+```
+
+```{r candidates-table}
+candidates %>%
+  select(n, multiplier, m_inverse, gcd_nm, n_bounded,
+         area_q1, area_median, area_q3, spread,
+         max_count, n_counts, eff_counts, share_k2) %>%
+  datatable(filter = "top", rownames = FALSE,
+            options = list(pageLength = 25, scrollX = TRUE)) %>%
+  formatRound(c("area_q1", "area_median", "area_q3", "spread",
+                "eff_counts", "share_k2"), 3)
+```
+
+### Chord-count histograms of the top candidates
+
+```{r top-hist, fig.height = 10}
+top <- candidates %>% slice_head(n = 16) %>%
+  mutate(label = fct_inorder(sprintf("n=%d  x=%d", n, multiplier)))
+
+raw %>%
+  inner_join(top %>% select(n, multiplier, label), by = c("n", "multiplier")) %>%
+  ggplot(aes(factor(chord_count), n_cells_at_count)) +
+  geom_col() +
+  scale_y_log10() +
+  facet_wrap(~ label, scales = "free") +
+  labs(x = "Chords through seed", y = "Cells (log)") +
+  theme_minimal()
+```
+
+### Area quartiles of the top candidates
+
+```{r top-area}
+top %>%
+  ggplot(aes(y = fct_rev(label))) +
+  geom_linerange(aes(xmin = area_min, xmax = area_max), colour = "grey70") +
+  geom_linerange(aes(xmin = area_q1, xmax = area_q3), linewidth = 3, colour = "steelblue") +
+  geom_point(aes(x = area_median), colour = "white", size = 1.5) +
+  scale_x_log10() +
+  labs(x = "Cell area (cm², log): min–max, Q1–Q3, median", y = NULL) +
+  theme_minimal()
+```
