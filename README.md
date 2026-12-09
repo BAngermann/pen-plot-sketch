@@ -26,7 +26,7 @@ column links to a sample render collected in [`reference/`](reference/).
 | <a href="reference/tree-rings.svg"><img src="reference/tree-rings.svg" width="300"></a> | [tree-rings](tree-rings/) | whiskers (Rust) | Grows procedural tree-ring cross-sections via Perlin-modulated growth and relaxation, tiled across a squared dissection of the page. |
 | <a href="reference/Takagi.svg"><img src="reference/Takagi.svg" width="300"></a> | [Takagi](Takagi/) | vsketch | Draws the Takagi (blancmange) function and variants, one iteration per layer. |
 | <a href="reference/PenLayerTest.svg"><img src="reference/PenLayerTest.svg" width="300"></a> | [PenLayerTest](PenLayerTest/) | vsketch | Draws a grid of overlapping pen swatches to test how different pens (or colours) layer when plotted. |
-| | [ColorSwatch](ColorSwatch/) | vsketch | Calibration charts for pens and CMYK / extended-gamut overprints (hatch, crosshatch, stipple, squiggle, error-diffused dashes). Scans are read by `colorcal` to measure pen colours and widths and fit overprint models. |
+| | [ColorSwatch](ColorSwatch/) | vsketch | Three calibration-chart sketches (`single`, `overprint`, `cmyk`) for pens and CMYK / extended-gamut overprints (hatch, crosshatch, stipple, squiggle, error-diffused dashes). Scans are read by `colorcal` to measure pen colours and widths and fit overprint models. |
 | | [Phonograph](Phonograph/) | — | Planned: plots derived from the physical geometry of a stereo record groove, driven by audio and invertible back to it. Seed piece is a groove cross-section ridgeline; subprojects cover brush-pen Z-modulation, dual-pen sum/difference overlay and specular highlights (design docs only, not yet implemented). |
 
 ## Libraries

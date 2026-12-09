@@ -1,12 +1,12 @@
 """colorcal command line.  Run with vsketch's Python from the repo root:
 
     PY=~/.local/pipx/venvs/vsketch/bin/python
-    $PY -m colorcal measure     --config ColorSwatch/config/X.json --scan scan.tif
+    $PY -m colorcal measure     --config ColorSwatch/cmyk/config/X.json --scan scan.tif
     $PY -m colorcal update-pens --measurements scan.measure/measurements.json --toml pens/Emott.toml
     $PY -m colorcal fit-set     --measurements scan.measure/measurements.json --name diamine-cmyk
     $PY -m colorcal report      --measurements scan.measure/measurements.json
     $PY -m colorcal separate    --set diamine-cmyk --image photo.jpg --out out/
-    $PY -m colorcal synth       --config ColorSwatch/config/X.json --out fake_scan.png
+    $PY -m colorcal synth       --config ColorSwatch/cmyk/config/X.json --out fake_scan.png
 
 ``measure`` never touches ``pens/``: inspect its overlay first, then commit
 with ``update-pens`` / ``fit-set``.
@@ -29,6 +29,19 @@ def _chart_from_measurements(meas: dict):
     """Rebuild the chart exactly as plotted (pens/widths as recorded)."""
     pens = [ChartPen(**p) for p in meas["chart"]["pens"]]
     return build_chart(meas["config"], pens=pens)
+
+
+def _layout_mismatch(meas: dict):
+    """Share of inked patches that read as paper, and of paper patches that
+    read as inked: a wrong config or page still registers (same fiducials)."""
+    white = np.array([100.0, 0.0, 0.0])
+    inked = [r for r in meas["patches"] if r["kind"] not in ("paper",)
+             and (r["kind"].startswith("width") or max((c for _, c in r["inks"]), default=0) >= 0.1)]
+    paper = [r for r in meas["patches"] if r["kind"] == "paper"]
+    de = lambda r: float(np.linalg.norm(np.asarray(r["lab"]) - white))  # noqa: E731
+    blank = np.mean([de(r) < 1.5 for r in inked]) if inked else 0.0
+    dirty = np.mean([de(r) > 4.0 for r in paper]) if paper else 0.0
+    return float(blank), float(dirty)
 
 
 def cmd_measure(a):
@@ -59,6 +72,10 @@ def cmd_measure(a):
     if chart.params.get("pen_width", 1) == 0:
         print("  NOTE: pen_width=0 used calibrated widths; they are recorded with the measurement")
     print(f"paper (absolute) Lab {np.round(meas['paper_lab_abs'], 1).tolist()}")
+    blank, inked = _layout_mismatch(meas)
+    if blank > 0.2 or inked > 0.2:
+        print(f"  WARNING: {blank:.0%} of inked patches look blank and {inked:.0%} of paper patches "
+              "look inked — is this the right config / page_index for this scan?")
     for rec in meas["patches"]:
         if rec["kind"] == "width_lines":
             pen = chart.pens[int(rec["inks"][0][0])]
@@ -105,8 +122,8 @@ def cmd_fit_set(a):
 
     meas = json.loads(pathlib.Path(a.measurements).read_text())
     chart = _chart_from_measurements(meas)
-    if chart.params["mode"] != "overprint":
-        sys.exit("fit-set needs an overprint chart")
+    if chart.params["mode"] not in ("overprint", "cmyk"):
+        sys.exit("fit-set needs an overprint or cmyk chart")
     model = fit_set(meas, chart)
     model["name"] = a.name
     s = model["stats"]
@@ -117,6 +134,10 @@ def cmd_fit_set(a):
     for p in model["pens"]:
         print(f"  {p['name']:<24} {p['hex']}  width {p['width_mm']:.3f} mm  "
               f"tone {[round(x, 2) for x in p['lut_a']]}")
+    if model.get("grey_balance"):
+        print("  CMY grey balance (model):  C -> M, Y   (residual chroma)")
+        for g in model["grey_balance"]:
+            print(f"    {g['c']:.2f} -> {g['m']:.2f}, {g['y']:.2f}   L*={g['lab'][0]:.1f}  C*={g['chroma']:.1f}")
     for w in model["warnings"]:
         print(f"  ! {w}")
     if model["estimated_primaries"]:

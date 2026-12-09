@@ -12,7 +12,18 @@ scan to [`colorcal`](../colorcal/) to:
 [PenLayerTest](../PenLayerTest/) is still the quick visual check of how pens
 layer. ColorSwatch is the measurable version.
 
-Run with `vsk run` from this directory.
+There are three sketches, one per chart type, so each GUI shows only the
+parameters it uses. Run `vsk run` inside the folder you need:
+
+| sketch | for | pens |
+|---|---|---|
+| [`single/`](single/) | measuring pens: colour, width, tone response, then `update-pens` | any number, from a pen config and/or a list |
+| [`overprint/`](overprint/) | overprint models for any ink set, including extended gamut, then `fit-set` | a list in plot order (up to ~7) |
+| [`cmyk/`](cmyk/) | a C, M, Y, K set: overprint chart plus grey balance, neutrals and rich blacks | four dropdowns: C, M, Y, K |
+
+Shared code is in [`swatch_common.py`](swatch_common.py). colorcal works out
+which sketch a config came from by its keys, so `measure --config` takes a
+preset from any of the three folders.
 
 ## How it works
 
@@ -38,17 +49,30 @@ Each page has:
     the ink colour. Keep this close to 1. A large overlap double-inks with dye
     inks.
   - ramp steps (`steps`, in percent): the tone response of `method`.
-  - overprint mode also adds:
+  - the overprint and cmyk sketches also add:
     - every solid overprint (Neugebauer primary): all combinations when there
       are ≤ 5 pens, otherwise those of at most `max_primary_inks`;
     - a `pair_levels` × `pair_levels` grid for every pair of pens;
     - `n_validation` random mixes, which are held out of the fit and used to
       report prediction error.
+  - the cmyk sketch adds these on top of everything the overprint chart has. They are
+    held out of the fit as well and reported separately:
+    - `grey`: grey-balance grids. C is set to each of `grey_levels`, with M
+      and Y each offset by ±`grey_offset` % (3 × 3 per level). These show
+      where the CMY neutral axis really lies.
+    - `neutral`: equal-CMY grey under K, at `pair_levels` × `pair_levels`.
+      Use these to decide how much grey to replace with K (GCR).
+    - `rich_black`: CMY combinations under solid K.
 
-**Single** mode puts one row per pen, about 20 pens per A4 page. The 40 Emott
+**single** puts one row per pen, about 20 pens per A4 page. The 40 Emott
 pens fit on two pages (`page_index` 0 and 1), or on one A3 page. Use
-`order = hue` to group similar colours. **Overprint** mode fills rows with
+`order = hue` to group similar colours. **overprint** fills rows with
 patches. Plot the pens in layer order, because ink stacking depends on order.
+**cmyk** plots C, M, Y, K on layers 2–5 in that order. A 0.4–0.5 mm pen set
+fits on one A4 page (about 190 patches). The footer labels the pens with their
+roles. `fit-set` on a cmyk chart also prints the
+CMY grey axis, the M and Y that keep each C level neutral according to the
+model, and stores it as `grey_balance` in the model.
 
 ### Fill methods (`method`)
 
@@ -71,33 +95,67 @@ All methods are in [`penfill/tone.py`](../penfill/tone.py). Each renders a
   - `fs`: Floyd–Steinberg.
   - `jjn`: Jarvis–Judice–Ninke.
 - `serpentine`: alternate the direction of each line.
-- `min_dash`: drop dashes shorter than this, carrying their ink forward.
+- `min_dash` (mm) and `min_dash_pct` (%): **a percentile, not a hard minimum**.
+  At most `min_dash_pct` % of dashes may be shorter than `min_dash`. If there
+  are more, the excess short dashes are dropped and their ink is carried
+  forward, so the tone stays right.
+- `ed_vary_pitch`: widen the line spacing in light tones. Each line then
+  carries enough ink for its dashes to reach `min_dash`, so fewer short
+  dashes have to be dropped.
+  - The spacing never goes below `ed_pitch` or above `ed_max_pitch` (0 means
+    4 × `ed_pitch`). Coverage is unchanged.
+  - For a uniform tone the spacing is exact. For a tone field (image
+    sketches) the lines are thinned locally.
+  - This works with the `1d` kernel: a line needs about 70–80 % ink for 3-cell
+    dashes. `fs` and `jjn` deliberately scatter ink into the shortest runs, so
+    with them the spacing grows until the lines are nearly solid.
 - `dash_start_gain`: shortens each dash to compensate for the ink blob a
   refillable pen leaves where it touches down.
 
 ## Parameters
 
-- `mode`: `single` (pen rows) or `overprint` (CMYK or extended gamut).
-- `pen_config`: take every pen of a `pens/*.toml` config (for example Emott).
-- `pens`: additional pens, one per line (or separated by `;`), in plot order.
-  - Names found in `pens/` use their colour.
-  - **Unknown names are new pens**, for example a fresh Diamine ink. Their
-    preview colour is grey unless you write `Name=#rrggbb`.
-  - There is no limit on the number of pens.
-- `order`: `file` or `hue`.
+Shared by all three sketches:
+
 - `method`: see above.
 - `pen_width` (mm): only an **estimate**. Geometry is generated for it, but
   the measured width is what the model uses. Set it to `0` to use each pen's
   scanned width from `pens/calibration/` (for a second, tighter chart).
-- `angles`: comma-separated hatch angles, cycled over the pens in overprint
-  mode (single mode uses the first). Give every ink its own angle: the
-  Demichel overlap model assumes independent screens.
-- `solid_coverage`, `steps`, `pair_levels`, `n_validation`,
-  `validation_seed`, `max_primary_inks`: see "How it works".
+- `solid_coverage`, `steps`: see "How it works".
 - `patch_size` (mm), `page` (`a4`/`a3`), `page_index`, `label_size`.
-- Method details: `ed_pitch`, `ed_cell` (0 means the pen width),
-  `min_dash`, `ed_kernel`, `serpentine`, `dash_start_gain`, `dot_scale`,
-  `squiggle_pitch` (0 means 3 × width).
+- Method details, ignored by methods that don't use them: `ed_pitch` and
+  `ed_cell` (0 means the pen width), `ed_kernel`, `serpentine`, `min_dash`,
+  `min_dash_pct`, `ed_vary_pitch`, `ed_max_pitch`, `dash_start_gain`,
+  `dot_scale`, `squiggle_pitch` (0 means 3 × width).
+
+**single**:
+
+- `pen_config`: take every pen of a `pens/*.toml` config (for example Emott).
+- `pens`: additional pens, one per line (or separated by `;`).
+  - Names found in `pens/` use their colour.
+  - **Unknown names are new pens**, for example a fresh ink. Their preview
+    colour is grey unless you write `Name=#rrggbb`.
+  - There is no limit on the number of pens.
+- `order`: `file` or `hue`.
+- `angle`: hatch angle in degrees.
+
+**overprint**:
+
+- `pens`: the inks, in plot order, written the same way as in single.
+- `angles`: comma-separated hatch angles, cycled over the pens. Give every ink
+  its own angle: the Demichel overlap model assumes independent screens.
+- `max_primary_inks`: with more than 5 inks, only solid overprints of at most
+  this many inks are plotted.
+- `pair_levels`, `n_validation`, `validation_seed`.
+
+**cmyk**:
+
+- `pen_c`, `pen_m`, `pen_y`, `pen_k`: dropdowns of the pens in `pens/*.toml`,
+  with swatches. For an ink that isn't in a TOML yet, add it to one first,
+  for example with nominal values as in `pens/Diamine.toml`.
+- `angle_c`, `angle_m`, `angle_y`, `angle_k`: screen angles, by default the
+  classic 15/75/0/45.
+- `grey_levels`, `grey_offset`, `pair_levels`, `n_validation`,
+  `validation_seed`.
 
 ## Workflow
 
@@ -114,7 +172,7 @@ PY=~/.local/pipx/venvs/vsketch/bin/python      # from the repo root
    read if `tifffile` is installed in the vsketch venv.
 3. **Measure.** This writes nothing to `pens/`:
    ```sh
-   $PY -m colorcal measure --config "ColorSwatch/config/Emott p1.json" --scan scan.tif
+   $PY -m colorcal measure --config "ColorSwatch/single/config/Emott p1.json" --scan scan.tif
    ```
    It writes `scan.tif.measure/measurements.json` and `overlay.png`, and
    prints the widths and solid colours. **Check `overlay.png`**:
@@ -124,6 +182,10 @@ PY=~/.local/pipx/venvs/vsketch/bin/python      # from the repo root
    - magenta: the width profiles.
 
    If detection fails, pass `--dpi` or `--fiducials TLx,TLy,TRx,TRy,BRx,BRy,BLx,BLy[,ox,oy]`.
+   Every chart has its fiducials in the same place, so a wrong config or page
+   still registers. `measure` warns when inked patches read blank or paper
+   patches read inked. Also check that the chart id in the page header matches
+   the one printed by `measure`.
 4. **Commit pens:**
    ```sh
    $PY -m colorcal update-pens --measurements scan.tif.measure/measurements.json \
@@ -166,18 +228,24 @@ synthetic scan of a chart.
 
 ## Config
 
-[`config/`](config/):
+Each sketch has its own `config/` folder:
 
-- `Emott p1` and `Emott p2`: all 40 Emott pens, ordered by hue, on two A4
-  pages.
-- `Diamine single`: all 16 Diamine Forever inks from
-  [`pens/Diamine.toml`](../pens/Diamine.toml), ordered by hue, on one A4 page.
-  Their colours are nominal, estimated from the maker's swatch photos, until
-  you measure them.
-- `Diamine CMYK hatch` and `Diamine CMYK ed_dash 1d`: overprint charts for
-  Aqua Surf (C), Hot Magenta (M), Solar Yellow (Y) and Raven (K).
-- `uni-ball eye single`: the PenLayerTest uni-ball eye set.
+- [`single/config/`](single/config/):
+  - `Emott p1` and `Emott p2`: all 40 Emott pens, ordered by hue, on two A4
+    pages.
+  - `Diamine single`: all 16 Diamine Forever inks from
+    [`pens/Diamine.toml`](../pens/Diamine.toml), ordered by hue, on one A4
+    page. Their colours are nominal, estimated from the maker's swatch photos,
+    until you measure them.
+  - `uni-ball eye single`: the PenLayerTest uni-ball eye set.
+- [`cmyk/config/`](cmyk/config/): `Diamine CMYK hatch` and
+  `Diamine CMYK ed_dash 1d`, for Aqua Surf (C), Hot Magenta (M), Solar Yellow
+  (Y) and Raven (K). The ed_dash preset has `min_dash` = 1 mm (10 %) and
+  `ed_vary_pitch` on.
+- [`overprint/config/`](overprint/config/): `Diamine 6-ink hatch`, the CMYK
+  inks plus Tiger Lily (orange) and Amazonia (green), with six distinct angles,
+  on one A4 page.
 
 ## Output
 
-[`output/`](output/) is git-ignored (`*.svg`, `*.hpgl`).
+Each sketch's `output/` folder is git-ignored (`*.svg`, `*.hpgl`).

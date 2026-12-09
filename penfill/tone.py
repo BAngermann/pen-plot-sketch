@@ -27,12 +27,17 @@ Methods (``TONE_METHODS``):
                 inked, runs of inked cells become dashes.  ``ed_kernel``:
                 ``"1d"`` (strict scanline: error stays on its line), ``"fs"``
                 (Floyd–Steinberg) or ``"jjn"`` (Jarvis–Judice–Ninke).
+                ``min_dash`` (mm) with ``min_dash_pct`` (%) asks that at most
+                that share of dashes be shorter; ``ed_vary_pitch`` widens the
+                line spacing in light tones to achieve it (up to
+                ``ed_max_pitch``), short dashes beyond the share are dropped.
 
 Common params: ``width`` (pen width, required), ``angle`` (deg), ``origin``.
 """
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 from typing import Callable, Dict, List, Sequence, Tuple, Union
 
 import numpy as np
@@ -293,17 +298,38 @@ def render_squiggle(poly: Polygon, coverage: Coverage, params: dict, layer: int)
 # ── ed_dash ───────────────────────────────────────────────────────────────────
 
 def ed_decide(values: np.ndarray, kernel: str = "1d", serpentine: bool = True,
-              min_cells: int = 1) -> np.ndarray:
+              min_cells: int = 1, short_frac: float = 0.0) -> np.ndarray:
     """Error-diffuse a (lines × cells) grid of target fractions in [0, 1].
 
-    NaN marks cells outside the region: they are never inked and neither
-    receive nor pass on error.  Runs shorter than ``min_cells`` are removed and
-    their ink is pushed forward along the line, so the mean is preserved.
+    NaN marks cells outside the region (or on a dropped line): they are never
+    inked and neither receive nor pass on error.
+
+    Runs shorter than ``min_cells`` are *short*.  ``min_dash`` is a percentile,
+    not a hard minimum: a short run is kept while kept-short runs stay within
+    ``short_frac`` of all runs so far; otherwise it is removed and its ink is
+    pushed on through the kernel, so the mean is preserved.
     """
     rows, cols = values.shape
     err = np.zeros((rows + 2, cols + 4))
     out = np.zeros((rows, cols), dtype=bool)
     taps = _KERNELS[kernel]
+    stats = {"runs": 0, "short": 0}
+
+    def end_run(i, last_j, sgn, run) -> int:
+        """Close a run; returns the ink (cells) removed, 0 if kept."""
+        if run <= 0:
+            return 0
+        if run >= min_cells:
+            stats["runs"] += 1
+            return 0
+        if stats["short"] + 1 <= short_frac * (stats["runs"] + 1):
+            stats["runs"] += 1
+            stats["short"] += 1
+            return 0
+        for b in range(run):
+            out[i, last_j - sgn * b] = False
+        return run
+
     for i in range(rows):
         rev = serpentine and (i % 2 == 1)
         order = range(cols - 1, -1, -1) if rev else range(cols)
@@ -317,10 +343,7 @@ def ed_decide(values: np.ndarray, kernel: str = "1d", serpentine: bool = True,
         for j in order:
             v = values[i, j]
             if np.isnan(v):
-                # end any run at the region edge
-                if run and run < min_cells:
-                    for b in range(run):
-                        out[i, last_j - sgn * b] = False
+                end_run(i, last_j, sgn, run)   # region edge: nothing to push into
                 run = 0
                 last_j = None
                 continue
@@ -333,10 +356,7 @@ def ed_decide(values: np.ndarray, kernel: str = "1d", serpentine: bool = True,
                 run += 1
                 last_j = j
             else:
-                if 0 < run < min_cells:
-                    for b in range(run):
-                        out[i, last_j - sgn * b] = False
-                    e += run           # their ink was never laid: push it on
+                e += end_run(i, last_j, sgn, run)   # removed ink is pushed on
                 run = 0
             # Renormalise over neighbours inside the grid and region, so error
             # is not lost at patch edges (that would bias tones light).
@@ -346,21 +366,92 @@ def ed_decide(values: np.ndarray, kernel: str = "1d", serpentine: bool = True,
             tot = sum(wt for _, _, wt in valid)
             for dy, jj, wt in valid:
                 err[i + dy, jj + 2] += e * wt / tot
-        if 0 < run < min_cells:
-            for b in range(run):
-                out[i, last_j - sgn * b] = False
+        end_run(i, last_j, sgn, run)
     return out
 
 
-def render_ed_dash(poly: Polygon, coverage: Coverage, params: dict, layer: int) -> Geometry:
+def run_lengths(on: np.ndarray) -> List[int]:
+    """Lengths (cells) of the inked runs of an ``ed_decide`` result."""
+    runs = []
+    for row in on:
+        n = 0
+        for x in list(row) + [False]:
+            if x:
+                n += 1
+            elif n:
+                runs.append(n)
+                n = 0
+    return runs
+
+
+_F_GRID = [round(0.02 * k, 2) for k in range(1, 51)]
+
+
+@lru_cache(maxsize=64)
+def min_line_fraction(kernel: str, serpentine: bool, min_cells: int, short_frac: float) -> float:
+    """Smallest per-line ink fraction ``f`` at which error diffusion (without
+    dropping) yields at most ``short_frac`` of runs shorter than ``min_cells``.
+
+    Found by simulating a constant field; ED run lengths grow with ``f``.
+    """
+    if min_cells <= 1:
+        return 0.0
+    ok_from = 1.0
+    for f in reversed(_F_GRID):           # largest f that still fails -> next one up
+        runs = run_lengths(ed_decide(np.full((24, 160), f), kernel, serpentine))
+        if runs and sum(r < min_cells for r in runs) / len(runs) > short_frac:
+            break
+        ok_from = f
+    return ok_from
+
+
+def _ed_settings(params: dict) -> dict:
     w = params["width"]
-    pitch = params.get("ed_pitch") or w
     cell = params.get("ed_cell") or w
+    base = params.get("ed_pitch") or w
     kernel = params.get("ed_kernel", "1d")
+    serp = bool(params.get("serpentine", True))
     min_cells = max(1, int(math.ceil((params.get("min_dash") or 0.0) / cell - 1e-9)))
+    short_frac = float(params.get("min_dash_pct", 10.0)) / 100.0
+    vary = bool(params.get("ed_vary_pitch", False)) and min_cells > 1
+    f_min = min_line_fraction(kernel, serp, min_cells, short_frac) if vary else 0.0
+    max_pitch = params.get("ed_max_pitch") or 4.0 * base
+    return dict(w=w, cell=cell, base=base, kernel=kernel, serp=serp, min_cells=min_cells,
+                short_frac=short_frac, vary=vary, f_min=f_min, max_pitch=max(base, max_pitch))
+
+
+def _pitch_for(c: float, st: dict) -> float:
+    """Line pitch for coverage ``c``: the base pitch, widened (up to
+    ``ed_max_pitch``) when lines would otherwise carry too little ink per line
+    for dashes to reach ``min_dash``.  Coverage is unchanged: ``f = c·p/w``."""
+    if not st["vary"] or c <= 0:
+        return st["base"]
+    f0 = c * st["base"] / st["w"]
+    if f0 >= st["f_min"]:
+        return st["base"]
+    return min(st["max_pitch"], st["w"] * st["f_min"] / c)
+
+
+def ed_pitch_for(c: float, params: dict) -> float:
+    return _pitch_for(c, _ed_settings(params))
+
+
+def render_ed_dash(poly: Polygon, coverage: Coverage, params: dict, layer: int) -> Geometry:
+    """Error-diffused dashed hatching.
+
+    With ``ed_vary_pitch`` the line spacing widens where the tone is light, so
+    that at most ``min_dash_pct`` % of dashes are shorter than ``min_dash``.
+    For a uniform tone the pitch is exact; for a tone field the base lines are
+    thinned by bit-reversal rank (an ordered dither across lines), so spacing
+    adapts locally.
+    """
+    st = _ed_settings(params)
+    w, cell = st["w"], st["cell"]
     start_gain = params.get("dash_start_gain", 0.0)
     angle = params.get("angle", 0.0)
     origin = tuple(params.get("origin", (0.0, 0.0)))
+    field = callable(coverage)
+    pitch = st["base"] if field else _pitch_for(float(coverage), st)
     umin, umax, vmin, vmax, ca, sa, ox, oy = _frame(poly, angle, origin)
     k0, k1 = math.floor(vmin / pitch), math.ceil(vmax / pitch)
     j0, j1 = math.floor(umin / cell), math.ceil(umax / cell)
@@ -369,12 +460,20 @@ def render_ed_dash(poly: Polygon, coverage: Coverage, params: dict, layer: int) 
     vals = np.full((rows, cols), np.nan)
     for i in range(rows):
         v = (k0 + i) * pitch
+        rank = _radical_inverse(i)
         for j in range(cols):
             u = (j0 + j + 0.5) * cell
             x, y = _to_xy(u, v, ca, sa, ox, oy)
-            if pp.contains(Point(x, y)):
-                vals[i, j] = min(1.0, max(0.0, _field_value(coverage, x, y) * pitch / w))
-    on = ed_decide(vals, kernel, params.get("serpentine", True), min_cells)
+            if not pp.contains(Point(x, y)):
+                continue
+            c = _field_value(coverage, x, y)
+            p_here = pitch
+            if field and st["vary"]:
+                p_here = _pitch_for(c, st)
+                if rank >= pitch / p_here:      # this line is dropped here
+                    continue
+            vals[i, j] = min(1.0, max(0.0, c * p_here / w))
+    on = ed_decide(vals, st["kernel"], st["serp"], st["min_cells"], st["short_frac"])
     geom: Geometry = []
     cap = math.pi * w / 4          # round caps add ink: shorten so area = run*cell*w
     for i in range(rows):
@@ -431,7 +530,7 @@ def actual_coverage(method: str, c: float, params: dict, w_actual: float) -> flo
         s = _hex_spacing(c, d)
         return min(1.0, math.pi * d_act ** 2 / (2 * math.sqrt(3) * s * s))
     if method == "ed_dash":
-        pitch = params.get("ed_pitch") or w
+        pitch = ed_pitch_for(c, params)
         line = min(1.0, c * pitch / w)
         return min(1.0, line * w_actual / pitch)
     return min(1.0, c * g)   # squiggle: laid ink scales with width

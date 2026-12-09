@@ -39,10 +39,17 @@ DEFAULT_PARAMS = {
     "steps": "5,10,20,35,50,70,85", "pair_levels": "25,50,75",
     "n_validation": 24, "validation_seed": 0, "max_primary_inks": 3,
     "patch_size": 10.0, "page": "a4", "page_index": 0, "order": "file",
-    "ed_pitch": 0.0, "ed_cell": 0.0, "min_dash": 0.0, "ed_kernel": "1d",
+    "ed_pitch": 0.0, "ed_cell": 0.0, "min_dash": 0.0, "min_dash_pct": 10.0,
+    "ed_vary_pitch": False, "ed_max_pitch": 0.0, "ed_kernel": "1d",
     "serpentine": True, "dash_start_gain": 0.0, "dot_scale": 2.0,
-    "squiggle_pitch": 0.0, "label_size": 2.0,
+    "squiggle_pitch": 0.0, "label_size": 2.6,
+    "grey_levels": "20,40,60,80", "grey_offset": 8.0,
 }
+
+MODES = ["single", "overprint", "cmyk"]
+CMYK_ROLES = ("C", "M", "Y", "K")
+# Rich blacks for cmyk mode: (C, M, Y) % under solid K.
+RICH_BLACKS = [(30, 30, 30), (50, 40, 40), (60, 50, 50), (50, 0, 0), (0, 40, 40)]
 
 
 @dataclass
@@ -102,7 +109,9 @@ class Chart:
         pen = self.pens[pen_idx]
         return {"width": pen.width, "angle": pen.angle, "origin": (0.0, 0.0),
                 "ed_pitch": p["ed_pitch"] or None, "ed_cell": p["ed_cell"] or None,
-                "min_dash": p["min_dash"], "ed_kernel": p["ed_kernel"],
+                "min_dash": p["min_dash"], "min_dash_pct": p["min_dash_pct"],
+                "ed_vary_pitch": bool(p["ed_vary_pitch"]), "ed_max_pitch": p["ed_max_pitch"] or None,
+                "ed_kernel": p["ed_kernel"],
                 "serpentine": bool(p["serpentine"]), "dash_start_gain": p["dash_start_gain"],
                 "dot_scale": p["dot_scale"], "squiggle_pitch": p["squiggle_pitch"] or None}
 
@@ -157,12 +166,29 @@ class Chart:
         W, H = self.page_size
         s = self.params["label_size"]
         mode, method = self.params["mode"], self.params["method"]
+        prefix = name_prefix(self.pens)
         texts = [(f"ColorSwatch {self.chart_id}  page {self.page_index + 1}/{self.n_pages}"
-                  f"  {mode}  {method}", FID_MARGIN + ORIENT_OFFSET + 6, FID_MARGIN + s / 2, s, "left")]
-        pens = "  ".join(f"{i + 1}:{p.name} {p.width:.2f}" for i, p in enumerate(self.pens))
+                  f"  {mode}  {method}" + (f"  {prefix.strip()}" if prefix else ""),
+                  FID_MARGIN + ORIENT_OFFSET + 6, FID_MARGIN + s / 2, s, "left")]
+        tag = (lambda i: CMYK_ROLES[i]) if mode == "cmyk" else (lambda i: str(i + 1))
+        items = [f"{tag(i)}:{_bare(p.name)[len(prefix):]} {p.width:.2f}" for i, p in enumerate(self.pens)]
         if mode == "single":
-            pens = f"{len(self.pens)} pens, w={self.pens[0].width:.2f}mm" if self.pens else ""
-        texts.append((pens[:180], FID_MARGIN + 8, H - FID_MARGIN + s / 2, s * 0.8, "left"))
+            items = [f"{len(self.pens)} pens, w={self.pens[0].width:.2f}mm"] if self.pens else []
+        fs = s * 0.8
+        x0 = FID_MARGIN + 8
+        max_chars = int((W - 2 * x0) / (0.62 * fs))     # conservative glyph width
+        lines, cur = [], ""
+        for item in items:
+            if cur and len(cur) + 2 + len(item) > max_chars:
+                lines.append(cur)
+                cur = item
+            else:
+                cur = f"{cur}  {item}" if cur else item
+        if cur:
+            lines.append(cur)
+        y_last = H - FID_MARGIN + s / 2
+        for k, line in enumerate(lines[-2:]):        # at most two lines, ending at y_last
+            texts.append((line, x0, y_last - (len(lines[-2:]) - 1 - k) * 1.5 * fs, fs, "left"))
         for text, x, y in self.col_headers:
             texts.append((text, x, y, s * 0.8, "center"))
         for (page, row), text in self.row_labels.items():
@@ -173,6 +199,25 @@ class Chart:
             if ys:
                 texts.append((text, min(xs) - 1.5, ys[0] + s / 3, s, "right"))
         return texts
+
+
+def _bare(name: str) -> str:
+    """Pen name without a ``"<config>: "`` collision prefix."""
+    return name.split(": ", 1)[-1]
+
+
+def name_prefix(pens) -> str:
+    """Leading words shared by all pen names (e.g. ``"Diamine Forever "``),
+    printed once in the header instead of on every label; '' if none or if a
+    name would be left empty."""
+    names = [_bare(p.name) for p in pens]
+    if len(names) < 2:
+        return ""
+    words = [n.split(" ") for n in names]
+    k = 0
+    while all(len(w) > k + 1 for w in words) and len({w[k] for w in words}) == 1:
+        k += 1
+    return " ".join(words[0][:k]) + " " if k else ""
 
 
 def _disk(cx, cy, r, pitch=0.25):
@@ -268,13 +313,16 @@ def _patch_lists(params, pens) -> Tuple[List[List[Tuple[str, list]]], List[str],
     if params["mode"] == "single":
         headers = ["paper", "lines", f"{WIDTH_HATCH_PITCH:g}mm", "solid"] + [f"{s * 100:g}" for s in steps]
         rows, labels = [], []
+        prefix = name_prefix(pens)
         for i, pen in enumerate(pens):
             row = [("paper", []), ("width_lines", [(i, 0.0)]), ("width_hatch", [(i, 0.0)]),
                    ("solid", [(i, solid)])] + [("ramp", [(i, s)]) for s in steps]
             rows.append(row)
-            labels.append(pen.name.split(": ", 1)[-1] + (" *" if pen.is_new else ""))
+            labels.append(_bare(pen.name)[len(prefix):] + (" *" if pen.is_new else ""))
         return rows, headers, labels
-    # overprint: a flat list, wrapped into rows later
+    if params["mode"] == "cmyk" and k != 4:
+        raise ValueError(f"cmyk mode needs exactly 4 pens in C, M, Y, K order (got {k})")
+    # overprint / cmyk: a flat list, wrapped into rows later
     items = []
     for i in range(k):
         items += [("width_lines", [(i, 0.0)]), ("width_hatch", [(i, 0.0)])]
@@ -289,6 +337,8 @@ def _patch_lists(params, pens) -> Tuple[List[List[Tuple[str, list]]], List[str],
         for a in levels:
             for b in levels:
                 items.append(("pair", [(i, a), (j, b)]))
+    if params["mode"] == "cmyk":
+        items += _cmyk_items(params, solid)
     rng = random.Random(int(params["validation_seed"]))
     for _ in range(int(params["n_validation"])):
         m = rng.choice([x for x in (2, 3, 4) if x <= k] or [1])
@@ -297,9 +347,57 @@ def _patch_lists(params, pens) -> Tuple[List[List[Tuple[str, list]]], List[str],
     return [items], [], []
 
 
+def _cmyk_items(params, solid) -> List[Tuple[str, list]]:
+    """CMYK-specific patches (pens 0..3 = C, M, Y, K).
+
+    * ``grey``: grey-balance grids, C at each grey level with M and Y offset by
+      ±``grey_offset`` % (3×3), to locate the CMY neutral axis.
+    * ``neutral``: CMY grey under K, for K-generation (GCR) trade-offs.
+    * ``rich_black``: CMY combinations under solid K.
+    """
+    items = []
+    d = float(params["grey_offset"]) / 100
+    clip = lambda v: round(min(1.0, max(0.0, v)), 3)  # noqa: E731
+    for g in [x / 100 for x in _floats(params["grey_levels"])]:
+        for dm in (-d, 0.0, d):
+            for dy in (-d, 0.0, d):
+                items.append(("grey", [(0, clip(g)), (1, clip(g + dm)), (2, clip(g + dy))]))
+    levels = [s / 100 for s in _floats(params["pair_levels"])]
+    for g in levels:
+        for kk in levels:
+            items.append(("neutral", [(0, g), (1, g), (2, g), (3, kk)]))
+    for c, m, y in RICH_BLACKS:
+        inks = [(i, v / 100) for i, v in enumerate((c, m, y)) if v > 0]
+        items.append(("rich_black", inks + [(3, solid)]))
+    return items
+
+
+CMYK_KEYS = "cmyk"
+
+
+def chart_params(cfg: dict) -> dict:
+    """Full chart params from any ColorSwatch config.
+
+    Accepts the configs of the three sketches (``single/``, ``overprint/``,
+    ``cmyk/``) as well as full params (with ``mode``, e.g. from a measurement
+    file).  The sketch is recognised by its keys: ``pen_c`` … ``pen_k`` →
+    cmyk, ``pen_config`` → single, otherwise overprint.
+    """
+    p = {k: v for k, v in cfg.items() if k != "__seed__"}
+    if "mode" not in p:
+        p["mode"] = "cmyk" if "pen_c" in p else "single" if "pen_config" in p else "overprint"
+    if "pen_c" in p:
+        p["pens"] = "\n".join(str(p.pop(f"pen_{r}")) for r in CMYK_KEYS)
+        p["angles"] = ",".join(f"{float(p.pop(f'angle_{r}')):g}" for r in CMYK_KEYS)
+    if "angle" in p:
+        p["angles"] = f"{float(p.pop('angle')):g}"
+    out = dict(DEFAULT_PARAMS)
+    out.update(p)
+    return out
+
+
 def build_chart(params: dict, pens_dir=PENS_DIR, pens: Optional[List[ChartPen]] = None) -> Chart:
-    p = dict(DEFAULT_PARAMS)
-    p.update({k: v for k, v in params.items() if k != "__seed__"})
+    p = chart_params(params)
     page_size = PAGE_SIZES[p["page"]]
     pens = pens if pens is not None else resolve_pens(p, pens_dir)
     x0, y0, x1, y1 = _content_box(page_size)

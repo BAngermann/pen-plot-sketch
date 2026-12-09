@@ -31,10 +31,12 @@ from shapely.ops import unary_union
 from penfill import rect_polygon
 from penfill.tone import actual_coverage
 
-from .chart import WIDTH_HATCH_PITCH, Chart, Patch
+from .chart import WIDTH_HATCH_PITCH, Chart, Patch, _floats
 from .colorspace import delta_e2000, linear_to_hex, linear_to_lab
 
 EPS = 1e-4
+# Patch kinds never used for fitting, only to report prediction error.
+HELD_OUT = ("validation", "grey", "neutral", "rich_black")
 
 
 # ── geometry ──────────────────────────────────────────────────────────────────
@@ -253,7 +255,7 @@ def fit_set(meas: dict, chart: Chart) -> dict:
     primaries, estimated = _fill_primaries(measured, k)
 
     # window-coverage of every ink of every ramp/pair/validation patch (n-independent)
-    tones = [r for r in recs if r["kind"] in ("ramp", "pair", "validation")]
+    tones = [r for r in recs if r["kind"] in ("ramp", "pair") + HELD_OUT]
     geo = {}
     for r in tones:
         p = _patch_of(chart, r)
@@ -302,7 +304,7 @@ def fit_set(meas: dict, chart: Chart) -> dict:
                           bounds=(1.0, 10.0), method="bounded", options={"xatol": 1e-3})
     n = float(res.x)
     fit_de, luts = errors(n, ("ramp", "pair"))
-    val_de, _ = errors(n, ("validation",))
+    held = {kind: errors(n, (kind,))[0] for kind in HELD_OUT}
 
     def stats(de):
         if len(de) == 0:
@@ -317,7 +319,7 @@ def fit_set(meas: dict, chart: Chart) -> dict:
                      "hex": linear_to_hex(P), "width_mm": widths[i][0],
                      "width_measured": widths[i][2], "angle": pen.angle,
                      "lut_c": luts[i][0], "lut_a": [float(v) for v in luts[i][1]]})
-    return {
+    model = {
         "method": method, "chart_id": meas.get("chart", {}).get("chart_id"),
         "plot_order": [p.name for p in chart.pens],
         "tone_params": {k_: v for k_, v in chart.tone_params(0).items()
@@ -327,10 +329,38 @@ def fit_set(meas: dict, chart: Chart) -> dict:
         "primaries": {format(m, f"0{k}b")[::-1]: primaries[m].tolist() for m in range(2 ** k)},
         "estimated_primaries": [format(m, f"0{k}b")[::-1] for m in estimated],
         "paper_lab_abs": meas.get("paper_lab_abs"),
-        "stats": {"fit": stats(fit_de), "validation": stats(val_de)},
+        "mode": chart.params["mode"],
+        "stats": dict({"fit": stats(fit_de)}, **{kind: stats(de) for kind, de in held.items()
+                                                 if len(de)}),
         "warnings": ([f"pens share an angle: {sorted(set(a for a in [p.angle for p in chart.pens] if [q.angle for q in chart.pens].count(a) > 1))} — Demichel assumes independent screens"]
                      if len(set(p.angle for p in chart.pens)) < k else []),
     }
+    if chart.params["mode"] == "cmyk":
+        levels = [g / 100 for g in _floats(chart.params["grey_levels"])]
+        model["grey_balance"] = grey_balance(model, sorted(set(levels + [0.1, 0.3, 0.5, 0.7, 0.9])))
+    return model
+
+
+def grey_balance(model: dict, levels) -> List[dict]:
+    """CMY neutral axis (cmyk sets): for each C level, the M and Y that make
+    the model's prediction neutral (minimum chroma), plus its Lab."""
+    from scipy.optimize import minimize
+
+    k = len(model["pens"])
+    out = []
+    for c in levels:
+        def chroma(x):
+            v = np.zeros(k)
+            v[:3] = (c, x[0], x[1])
+            lab = predict_lab(model, v[None])[0]
+            return float(lab[1] ** 2 + lab[2] ** 2)
+        best = min((minimize(chroma, x0, bounds=[(0, 1), (0, 1)]) for x0 in ([c, c], [c * 0.8, c * 0.8])),
+                   key=lambda r: r.fun)
+        v = np.zeros(k)
+        v[:3] = (c, *best.x)
+        out.append({"c": float(c), "m": float(best.x[0]), "y": float(best.x[1]),
+                    "lab": predict_lab(model, v[None])[0].tolist(), "chroma": float(np.sqrt(best.fun))})
+    return out
 
 
 # ── using a fitted set ───────────────────────────────────────────────────────

@@ -29,7 +29,11 @@ D50.
   - the primaries are the measured solid overprints, in plot order;
   - primaries that are not on the chart are estimated multiplicatively;
   - n is global and fitted on the ramps and pairs;
-  - validation mixes are held out to report ΔE2000.
+  - validation mixes are held out to report ΔE2000. On cmyk charts the
+    grey-balance, neutral and rich-black patches are held out too and
+    reported separately;
+  - for cmyk sets, `grey_balance` stores the CMY neutral axis predicted by
+    the model.
 - **Separation.** Bounded least squares on Lab, with a small ink penalty,
   optional `ink_limit` and `max_inks` (best subset). `build_lut` and
   `apply_lut` precompute a separation on an sRGB grid for whole images.

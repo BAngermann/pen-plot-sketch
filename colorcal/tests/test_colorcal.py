@@ -95,6 +95,36 @@ def test_ed_min_dash_preserves_mean():
     assert abs(out.mean() - 0.15) < 0.02
 
 
+def test_ed_min_dash_percentile_and_vary_pitch():
+    from penfill.tone import ed_pitch_for
+    poly, inner = rect_polygon(0, 0, 30, 30), rect_polygon(3, 3, 24, 24)
+    w, min_dash, pct = 0.4, 1.2, 10
+    for vary in (False, True):
+        prm = dict(width=w, angle=0, ed_kernel="1d", min_dash=min_dash,
+                   min_dash_pct=pct, ed_vary_pitch=vary)
+        for c in (0.05, 0.15, 0.3, 0.6):
+            g = render_tone(poly, "ed_dash", c, prm, 2)
+            lengths = np.array([np.hypot(q[2][1][0] - q[2][0][0], q[2][1][1] - q[2][0][1])
+                                + np.pi * w / 4 for q in g])      # = run length in cells
+            assert (lengths < min_dash - 1e-6).mean() <= pct / 100 + 0.02, (vary, c)
+            assert abs(laid_coverage(g, w, inner) - c) < 0.02 * max(1, c / 0.3), (vary, c)
+        if vary:
+            assert ed_pitch_for(0.05, prm) > ed_pitch_for(0.6, prm) >= w
+
+
+def test_cmyk_chart():
+    from collections import Counter
+    ch = build_chart(dict(mode="cmyk", pens="C=#00a0e0\nM=#e0207a\nY=#f5e000\nK=#202020"))
+    kinds = Counter(p.kind for p in ch.patches)
+    assert kinds["primary"] == 15 and kinds["grey"] == 36 and kinds["neutral"] == 9
+    assert kinds["rich_black"] == 5 and ch.n_pages == 1
+    try:
+        build_chart(dict(mode="cmyk", pens=CMY))
+        raise AssertionError("3 pens accepted in cmyk mode")
+    except ValueError:
+        pass
+
+
 # ── scan reading ────────────────────────────────────────────────────────────
 
 def test_line_width_fwhm():
