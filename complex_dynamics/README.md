@@ -237,6 +237,14 @@ changes.
 
 Presets: `rabbit`, `airplane`, `dendrite`, `no_interior`, `filled_rabbit` (density mode inside and out, with interior coverage culling).
 
+A `rays` preset stores every parameter, plus the page size and orientation. The
+page size is the runner's setting, and a sketch cannot change it. So a loaded page
+size replaces the runner's in the drawing until you pick a page size in the runner
+panel. Until then, the inspector shows `page size … from preset`, and the panel
+still names the old size. The runner's layout option (Off/Center) cannot be
+read by the sketch and is not saved; the sketch starts with it Off. Presets
+saved before the page size and scale were stored keep the current ones when loaded.
+
 When testing, c = 0 gives the unit circle, c = −0.5 the main cardioid and
 c = −1 the basilica. The default c = i lies on the Mandelbrot boundary, so it
 has no attracting cycle and shows no interior rays.

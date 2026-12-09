@@ -14,7 +14,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::Instant;
-use vsvg::Color;
+use vsvg::{Color, DocumentTrait};
 use whiskers::prelude::*;
 
 /// Drawing convention: points are drawn as z·100 with `sketch.scale(scale/100)`, so one
@@ -36,6 +36,9 @@ const MAX_RAYS: usize = 65536;
 
 #[derive(Serialize, Deserialize, Clone)]
 struct SavedParams {
+    /// Page size and orientation (the runner's setting; restored as an override)
+    page_size: Option<PageSize>,
+    scale: Option<f64>,
     denominator: Option<usize>,
     c_real: Option<f64>,
     c_imaginary: Option<f64>,
@@ -326,6 +329,20 @@ struct ExternalRaySketch {
     #[skip]
     #[serde(skip)]
     cached_interior: InteriorCache,
+    /// Page size restored from a preset. The runner owns the page size and the app
+    /// cannot change its setting, so the preset's size replaces the runner's in every
+    /// update until the runner's page size is changed.
+    #[skip]
+    #[serde(skip)]
+    page_override: Option<PageSize>,
+    /// The runner's page size when the override was set
+    #[skip]
+    #[serde(skip)]
+    runner_page_at_load: Option<PageSize>,
+    /// The page size of the current drawing (what a preset saves)
+    #[skip]
+    #[serde(skip)]
+    page_size_now: Option<PageSize>,
 }
 
 impl Default for ExternalRaySketch {
@@ -389,6 +406,9 @@ impl Default for ExternalRaySketch {
             cached_density: DensityCache::default(),
             cached_select_key: None,
             cached_interior: InteriorCache::default(),
+            page_override: None,
+            runner_page_at_load: None,
+            page_size_now: None,
         }
     }
 }
@@ -398,6 +418,8 @@ impl Default for ExternalRaySketch {
 impl ExternalRaySketch {
     fn to_saved_params(&self) -> SavedParams {
         SavedParams {
+            page_size: self.page_size_now,
+            scale: Some(self.scale),
             denominator: Some(self.denominator),
             c_real: Some(self.c_real),
             c_imaginary: Some(self.c_imaginary),
@@ -444,6 +466,8 @@ impl ExternalRaySketch {
     }
 
     fn from_saved_params(&mut self, saved: SavedParams) {
+        if let Some(v) = saved.page_size { self.page_override = Some(v); }
+        if let Some(v) = saved.scale { self.scale = v; }
         if let Some(v) = saved.denominator { self.denominator = v; }
         if let Some(v) = saved.c_real { self.c_real = v; }
         if let Some(v) = saved.c_imaginary { self.c_imaginary = v; }
@@ -1437,6 +1461,13 @@ fn level_curves(levels: &[Vec<Option<(f64, f64)>>]) -> Vec<Vec<(f64, f64)>> {
 
 impl App for ExternalRaySketch {
     fn update(&mut self, sketch: &mut Sketch, ctx: &mut Context) -> anyhow::Result<()> {
+        // ── Page size: a preset's page size holds until the runner's one changes ──
+        let runner_page = sketch.document().metadata().page_size;
+        if self.page_override.is_some() && runner_page != self.runner_page_at_load {
+            self.page_override = None;
+        }
+        self.page_size_now = self.page_override.or(runner_page);
+
         if self.save_preset {
             self.save_preset = false;
             if !self.save_preset_name.is_empty() {
@@ -1455,6 +1486,7 @@ impl App for ExternalRaySketch {
                 if let Err(e) = self.read_preset(&name) {
                     eprintln!("Failed to load preset: {}", e);
                 } else {
+                    self.runner_page_at_load = runner_page;
                     println!("Loaded preset: {}", name);
                 }
             }
@@ -1465,6 +1497,12 @@ impl App for ExternalRaySketch {
             let presets = load_preset_list("rays");
             ctx.inspect("Available presets", format!("{:?}", presets));
         }
+
+        if let Some(p) = self.page_override {
+            sketch.page_size(p);
+            ctx.inspect("page size", format!("{p} from preset (pick a page size to replace it)"));
+        }
+        self.page_size_now = sketch.document().metadata().page_size;
 
         let params = self.current_params();
 
@@ -2107,6 +2145,50 @@ fn main() -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every UI parameter (except the preset controls) is saved and restored by a
+    /// preset: perturb each one, save, load into a default sketch, compare.
+    #[test]
+    fn presets_restore_every_parameter() {
+        use serde_json::Value;
+        const CONTROLS: [&str; 5] = ["save_preset_name", "save_preset", "load_preset_name", "load_preset", "refresh_presets"];
+        let Value::Object(mut fields) = serde_json::to_value(ExternalRaySketch::default()).unwrap() else { panic!() };
+        for c in CONTROLS {
+            assert!(fields.remove(c).is_some(), "{c}");
+        }
+        for v in fields.values_mut() {
+            *v = match v {
+                Value::Bool(b) => Value::Bool(!*b),
+                Value::String(s) => Value::String(format!("{s}1/7")),
+                Value::Number(n) if n.is_u64() => Value::from(n.as_u64().unwrap() + 3),
+                Value::Number(n) => Value::from(n.as_f64().unwrap() + 0.125),
+                other => panic!("unhandled parameter type {other}"),
+            };
+        }
+        let mut full = fields.clone();
+        let Value::Object(defaults) = serde_json::to_value(ExternalRaySketch::default()).unwrap() else { panic!() };
+        for c in CONTROLS {
+            full.insert(c.into(), defaults[c].clone());
+        }
+        let mut a: ExternalRaySketch = serde_json::from_value(Value::Object(full)).unwrap();
+        a.page_size_now = Some(PageSize::A3H);
+
+        let json = serde_json::to_string(&a.to_saved_params()).unwrap();
+        let mut b = ExternalRaySketch::default();
+        b.from_saved_params(serde_json::from_str(&json).unwrap());
+
+        let Value::Object(got) = serde_json::to_value(&b).unwrap() else { panic!() };
+        for (k, v) in &fields {
+            assert_eq!(got.get(k), Some(v), "parameter {k} is not saved/restored by presets");
+        }
+        assert_eq!(b.page_override, Some(PageSize::A3H), "page size not restored");
+
+        // presets saved before the page size and scale were added keep the current ones
+        let mut c = ExternalRaySketch::default();
+        c.from_saved_params(serde_json::from_str("{}").unwrap());
+        assert_eq!(c.page_override, None);
+        assert_eq!(c.scale, ExternalRaySketch::default().scale);
+    }
 
     /// Headless run of density mode on the rabbit at the GUI's scale; writes an SVG to
     /// $DENSITY_SVG if set. Run: cargo test --release --bin rays density -- --ignored --nocapture
