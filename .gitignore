@@ -3,3 +3,5 @@ __pycache__/
 *.pyc
 .vscode/settings.json
 voronoi_survey.tsv
+.Rhistory
+Voronoi_stats.html
