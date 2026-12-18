@@ -116,7 +116,7 @@ struct ExternalRaySketch {
     #[param(slider, min = 0, max = 2048)]
     denominator: usize,
 
-    #[param(slider, min = -1.8, max = 1.5, step = 0.00000001)]
+    #[param(slider, min = -2.0, max = 1.5, step = 0.00000001)]
     c_real: f64,
 
     #[param(slider, min = -1.8, max = 1.5, step = 0.00000001)]

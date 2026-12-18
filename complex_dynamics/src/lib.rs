@@ -2,6 +2,7 @@ pub mod dd;
 pub mod exray;
 pub mod interior;
 pub mod leaf_image;
+pub mod pcf;
 
 use std::f64::consts::PI;
 use std::fs;

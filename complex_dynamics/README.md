@@ -3,9 +3,9 @@
 Sketches for pen plotting that draw the combinatorics of quadratic polynomials
 f(z) = z² + c: external and interior rays of Julia sets, and laminations of
 the circle under angle doubling. The sketches are written in Rust with
-[whiskers](https://github.com/abey79/vsvg) (`#[sketch_app]`). Some Sage
-scripts sit beside them in `pcf_finder/` for finding post-critically finite
-parameters.
+[whiskers](https://github.com/abey79/vsvg) (`#[sketch_app]`). A command-line
+program, `pcf_finder`, finds post-critically finite parameters and writes them as
+presets for `rays`.
 
 ```
 complex_dynamics/
@@ -16,14 +16,15 @@ complex_dynamics/
 │   ├── dd.rs               f64 / double-double (xprec) scalar + complex type for the engine
 │   ├── leaf_image.rs       certified images of lamination leaves under Φ⁻¹ (laminations' Julia map)
 │   ├── interior.rs         interior Riemann maps of the bounded Fatou components, interior rays, welding
+│   ├── pcf.rs              centres and Misiurewicz points with their external angles
 │   └── bin/
 │       ├── rays.rs         external and interior rays of a Julia set
 │       ├── ray_check.rs    verification harness for the ray engine
+│       ├── pcf_finder.rs   writes `rays` presets for post-critically finite parameters
 │       └── laminations.rs  σ₂-invariant laminations, matings, and their image on the Julia set
-├── parameters/
-│   ├── rays/*.json         presets for `rays`
-│   └── laminations/*.json  presets for `laminations`
-└── pcf_finder/             Sage scripts (not part of the Rust build)
+└── parameters/
+    ├── rays/*.json         presets for `rays`
+    └── laminations/*.json  presets for `laminations`
 ```
 
 ## Running
@@ -314,25 +315,50 @@ Each preset stores the c that matches its lamination, so turning on
   confirming the dynamic ray θ lands on the critical value.
 - **Matings:** the c of the first lamination.
 
-### `pcf_finder/`: Sage scripts
+### `pcf_finder`: presets for post-critically finite parameters
 
-These are exploratory scripts for finding post-critically finite parameters to
-feed into the sketches. Run them with `sage <script>.py`. Each script runs
-its examples when executed.
+A command-line program that finds all centres of hyperbolic components and all
+Misiurewicz points of given types, and writes a `rays` preset for each to
+`parameters/rays/`. It needs neither Sage nor anything else outside the crate.
 
-- **`pcf_finder.py`** gives the exact polynomial over ℚ whose roots are the c
-  with critical pre-period n and period p. These are hyperbolic centres for
-  n = 0 and Misiurewicz points for n ≥ 2. It also finds the roots with
-  multi-precision arithmetic and checks them.
-- **`orbit_portrait*.py`** has two phases. Phase 1 enumerates the orbit
-  portraits / characteristic angle pairs of period-p hyperbolic components
-  with exact rationals and checks the counts. Phase 2 finds the roots of the
-  centre polynomial and matches each root to its portrait. The three files
-  are successive versions of the matching step:
-  1. first version.
-  2. adds Milnor–Thurston kneading for real roots.
-  3. replaces the kneading with wake nesting for real roots, plus exclusion
-     and angular ordering for complex roots.
+```sh
+cargo run --release --bin pcf_finder -- 0,1-5                # centres of periods 1 to 5
+cargo run --release --bin pcf_finder -- 2-4,1-2              # Misiurewicz points
+cargo run --release --bin pcf_finder -- 0,3 --template filled_rabbit
+cargo run --release --bin pcf_finder -- 6,1 --dry-run        # only list
+```
+
+A type `n,p` is the preperiod and period of the critical point 0; n = 0 gives
+centres, n ≥ 2 Misiurewicz points, and n = 1 does not occur. Of each conjugate
+pair only the point with Im c > 0 is kept.
+
+- **Presets** are named after their type and smallest external angle:
+  `centre_p3_1-7` (the rabbit), `mis_n2p2_1-6` (c = i). Each sets
+  - `c_real`, `c_imaginary`;
+  - `priority_angles`: the characteristic pair of a centre, or all angles landing
+    at a Misiurewicz point;
+  - `denominator`: the largest 2^k·D ≤ 2048, or ≤ the template's or
+    `--denominator`, with D the angles' common denominator;
+  - `interior_denominator`: 0 for Misiurewicz points; for centres 16 unless the
+    template has one;
+  - `double_double` for Misiurewicz points. At some of them (c = −2, θ = 1/4) f64
+    tracing cuts the rays into preimages of 0, at distances far below the pen width,
+    after seconds of refinement; double-double does not.
+
+  Everything else comes from `--template`. Without one it is left out, and `rays`
+  keeps its current settings on loading. Existing presets are kept unless
+  `--force` is given.
+- **Method** (`src/pcf.rs`). Ehrlich–Aberth on the iterated map finds all roots at
+  once, with the lower types divided out, and Newton polishes them in
+  double-double. The program stops with an error unless each root has the exact
+  type, all are distinct, and their number is the exact one. Angles come from the
+  certified ray engine, not from sorting heuristics: the characteristic arc for
+  centres, the rays landing at c for Misiurewicz points. The tests check that
+  every angle of a type belongs to exactly one point.
+- **Cost.** Roots take well under a second (period 12: 0.2 s). Angles dominate:
+  periods 1–5 take seconds, period 9 about a minute. Angles with denominators above
+  `--max-angle-den` (4096) are not searched; such points still get a preset,
+  without priority angles.
 
 ## Ray numerics
 
@@ -486,13 +512,10 @@ a = λū. So B(0) = 0, B′(0) = λ and B(1) = 1. For the main cardioid p = 1 an
   mating laminations. The Julia-map drawing now goes through `leaf_image.rs`
   (certified, uncommitted). The exterior is clipped at |w| = 8. Presets save the
   Julia-map settings; older presets leave them unchanged when loaded.
-- **`pcf_finder/`** is untracked. The scripts are still experiments, and
-  `orbit_portrait3.py` is the latest matching attempt. Nothing passes their
-  output to the Rust sketches yet; angles and c values are copied in by hand.
+- **`pcf_finder`** (Rust) replaces the Sage scripts and writes `rays` presets.
 
 Possible next steps:
 - Commit the ray engine and the Julia-map work.
-- Settle on one `orbit_portrait` version.
-- Let `laminations` take its c from the matching portrait's centre or
-  Misiurewicz point, so the lamination and the Julia set line up
+- Let `laminations` take its c from `pcf.rs` (the matching centre or
+  Misiurewicz point), so the lamination and the Julia set line up
   automatically.
