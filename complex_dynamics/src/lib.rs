@@ -9,7 +9,7 @@ use std::fs;
 use std::path::PathBuf;
 use num_complex::Complex;
 use serde::{Serialize, de::DeserializeOwned};
-use whiskers::prelude::Unit;
+use whiskers::prelude::{PageSize, Unit};
 pub use num_rational::Rational64;
 
 // ── Shared types ─────────────────────────────────────────────────────────────
@@ -87,6 +87,15 @@ pub fn origin_at_page_centre(sketch: &mut whiskers::prelude::Sketch) {
     use whiskers::prelude::Transforms;
     let (w, h) = (sketch.width(), sketch.height());
     sketch.translate(w / 2.0, h / 2.0);
+}
+
+/// `page` turned so that its long side runs along the longer side of `bbox` =
+/// (x0, x1, y0, y1). Unchanged if the box is square to within 1%.
+pub fn oriented_page(page: PageSize, bbox: (f64, f64, f64, f64)) -> PageSize {
+    let (w, h) = (bbox.1 - bbox.0, bbox.3 - bbox.2);
+    let (pw, ph) = page.to_pixels();
+    let turn = (w > 1.01 * h && pw < ph) || (h > 1.01 * w && pw > ph);
+    if turn { page.flip() } else { page }
 }
 
 /// Crop everything drawn so far to the page minus the margins (cm; `margin_x` left and

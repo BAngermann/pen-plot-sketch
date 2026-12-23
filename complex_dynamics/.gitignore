@@ -1,1 +1,5 @@
 /target/
+/cull/
+# written by pcf_finder; recreate with the commands in README.md
+/parameters/rays/centre_p*.json
+/parameters/rays/mis_n*.json

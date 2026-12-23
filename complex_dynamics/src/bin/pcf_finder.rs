@@ -3,12 +3,14 @@
 //! for the method.
 
 use anyhow::{Context, bail, ensure};
-use complex_dynamics::params_dir;
+use complex_dynamics::exray::julia_bbox;
+use complex_dynamics::{oriented_page, params_dir};
 use complex_dynamics::pcf::{Finder, PcfPoint, external_angles};
 use num_integer::Integer;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use std::path::PathBuf;
+use whiskers::prelude::{PageSize, Unit};
 
 const USAGE: &str = "\
 Write `rays` presets for post-critically finite parameters of z² + c.
@@ -23,7 +25,10 @@ TYPE is n,p: preperiod and period of the critical point 0. Each may be a range.
 n = 1 does not occur. Of each conjugate pair only the point with Im c > 0 is kept.
 
 options:
-  --template NAME     take all other settings from the rays preset NAME
+  --template NAME     take all other settings from the rays preset NAME; its page is
+                      turned to portrait or landscape to match the bounding box of J
+  --set KEY=JSON      set one more preset entry, e.g. --set line_opacity=0.1
+  --suffix TEXT       append TEXT to the preset names
   --denominator N     aim for this many external rays [template's, else 2048]; the
                       largest multiple 2^k·D ≤ N of the angles' denominator D is used
   --max-angle-den N   search external angles with denominators up to N [4096]
@@ -83,6 +88,26 @@ fn preset(pt: &PcfPoint, angles: Option<&[(u64, u64)]>, template: &Map<String, V
     (m, den)
 }
 
+/// Turn the preset's page to the orientation of J. Returns a remark for the listing.
+fn orient(m: &mut Map<String, Value>, c: (f64, f64)) -> anyhow::Result<Option<String>> {
+    let Some(page) = m.get("page_size").filter(|v| !v.is_null()) else { return Ok(None) };
+    let page: PageSize = serde_json::from_value(page.clone()).context("page_size")?;
+    let bbox = julia_bbox(c);
+    let page = oriented_page(page, bbox);
+    m.insert("page_size".into(), serde_json::to_value(page)?);
+    let mut note = page.to_string();
+    let num = |k: &str| m.get(k).and_then(Value::as_f64);
+    if let Some(scale) = num("scale") {
+        // half the page minus the margin; z = 0 is at the page centre
+        let room = |px: f64, k: &str| px / 2.0 - num(k).unwrap_or(0.0) * f64::from(1.0 * Unit::Cm);
+        let (w, h) = page.to_pixels();
+        if bbox.1 * scale > room(w, "margin_x_cm") || bbox.3 * scale > room(h, "margin_y_cm") {
+            note += ", J cropped";
+        }
+    }
+    Ok(Some(note))
+}
+
 fn fractions(a: &[(u64, u64)], slash: &str, sep: &str) -> String {
     a.iter().map(|&(a, b)| if b == 1 { a.to_string() } else { format!("{a}{slash}{b}") }).collect::<Vec<_>>().join(sep)
 }
@@ -91,6 +116,7 @@ fn main() -> anyhow::Result<()> {
     let mut types: Vec<(usize, usize)> = Vec::new();
     let (mut template_name, mut denominator, mut out_dir) = (None::<String>, None::<u64>, params_dir("rays"));
     let (mut max_angle_den, mut force, mut dry_run) = (4096u64, false, false);
+    let (mut suffix, mut extra) = (String::new(), Map::new());
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut value = || args.next().with_context(|| format!("{a} needs a value"));
@@ -103,6 +129,12 @@ fn main() -> anyhow::Result<()> {
             "--denominator" => denominator = Some(value()?.parse().context("--denominator")?),
             "--max-angle-den" => max_angle_den = value()?.parse().context("--max-angle-den")?,
             "--out-dir" => out_dir = PathBuf::from(value()?),
+            "--suffix" => suffix = value()?,
+            "--set" => {
+                let v = value()?;
+                let (k, j) = v.split_once('=').with_context(|| format!("--set {v}: expected KEY=JSON"))?;
+                extra.insert(k.into(), serde_json::from_str(j).with_context(|| format!("--set {v}"))?);
+            }
             "--force" => force = true,
             "--dry-run" => dry_run = true,
             _ if a.starts_with('-') => bail!("unknown option {a}\n\n{USAGE}"),
@@ -115,7 +147,7 @@ fn main() -> anyhow::Result<()> {
     let mut seen = HashSet::new();
     types.retain(|t| seen.insert(*t));
 
-    let template: Map<String, Value> = match &template_name {
+    let mut template: Map<String, Value> = match &template_name {
         Some(name) => {
             let path = params_dir("rays").join(format!("{name}.json"));
             let text = std::fs::read_to_string(&path).with_context(|| format!("template {}", path.display()))?;
@@ -123,6 +155,7 @@ fn main() -> anyhow::Result<()> {
         }
         None => Map::new(),
     };
+    template.extend(extra);
     let target = denominator
         .or_else(|| template.get("denominator").and_then(Value::as_u64).filter(|&d| d > 0))
         .unwrap_or(MAX_RAYS_DENOMINATOR);
@@ -142,13 +175,13 @@ fn main() -> anyhow::Result<()> {
         }
         for (i, pt) in points.iter().enumerate() {
             let angles = external_angles(pt, max_angle_den)?;
-            let (m, den) = preset(pt, angles.as_deref(), &template, target);
+            let (mut m, den) = preset(pt, angles.as_deref(), &template, target);
             // the smallest angle identifies the point: rays land at one point only
             let id = match &angles {
                 Some(a) => fractions(&a[..1], "-", ""),
                 None => format!("no{}", i + 1),
             };
-            let name = if n == 0 { format!("centre_p{p}_{id}") } else { format!("mis_n{n}p{p}_{id}") };
+            let name = if n == 0 { format!("centre_p{p}_{id}{suffix}") } else { format!("mis_n{n}p{p}_{id}{suffix}") };
             let (re, im) = pt.c_f64();
             let mut note = match &angles {
                 Some(a) => format!("angles {}", fractions(a, "/", ", ")),
@@ -157,6 +190,9 @@ fn main() -> anyhow::Result<()> {
                     "angles not found".into()
                 }
             };
+            if let Some(page) = orient(&mut m, (re, im))? {
+                note += &format!("  [{page}]");
+            }
             if let Some(a) = &angles {
                 if a.iter().any(|x| den % (x.1 >> x.1.trailing_zeros()) != 0) {
                     note += " (not among the rays drawn)";

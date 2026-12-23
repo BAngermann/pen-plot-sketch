@@ -76,21 +76,7 @@ struct Opts {
 }
 
 fn a4_mm_per_unit(c: (f64, f64)) -> (f64, (f64, f64, f64, f64)) {
-    // bounding box of J from the ends of 2048 rays traced close to J
-    let cfg = RayConfig {
-        samples_per_doubling: 16,
-        min_log2_potential: -30.0,
-        ..Default::default()
-    };
-    let nums: Vec<u64> = (0..2048).collect();
-    let rs = trace_rays::<f64>(c, 2048, &nums, &Keep::default(), &cfg);
-    let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
-    for r in &rs.rays {
-        x0 = x0.min(r.end.0);
-        x1 = x1.max(r.end.0);
-        y0 = y0.min(r.end.1);
-        y1 = y1.max(r.end.1);
-    }
+    let (x0, x1, y0, y1) = julia_bbox(c);
     let (w, h) = (x1 - x0, y1 - y0);
     let fit = |pw: f64, ph: f64| ((pw - 2.0 * MARGIN) / w).min((ph - 2.0 * MARGIN) / h);
     (fit(A4_LONG, A4_SHORT).max(fit(A4_SHORT, A4_LONG)), (x0, x1, y0, y1))

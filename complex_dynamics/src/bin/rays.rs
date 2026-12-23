@@ -81,6 +81,11 @@ struct SavedParams {
     interior_snap_to_larger_level: Option<bool>,
     interior_level_spacing: Option<f64>,
     interior_draw_level_sets: Option<bool>,
+    line_color: Option<Color>,
+    line_opacity: Option<f64>,
+    level_set_color: Option<Color>,
+    level_set_opacity: Option<f64>,
+    auto_orientation: Option<bool>,
 }
 
 // ── Cache key ─────────────────────────────────────────────────────────────────
@@ -290,6 +295,23 @@ struct ExternalRaySketch {
     #[param(slider, min = 0.001, max = 0.5)]
     adaptive_threshold: f64,
 
+    /// Colour of the external and interior rays (opacity: `line_opacity`)
+    line_color: Color,
+
+    /// Opacity of the rays. Overlapping lines add up, like layers of a light pen
+    #[param(slider, min = 0.0, max = 1.0)]
+    line_opacity: f64,
+
+    /// Colour of the external and interior level sets (opacity: `level_set_opacity`)
+    level_set_color: Color,
+
+    /// Opacity of the level sets
+    #[param(slider, min = 0.0, max = 1.0)]
+    level_set_opacity: f64,
+
+    /// Turn the page to portrait or landscape to match the bounding box of J
+    auto_orientation: bool,
+
     save_preset_name: String,
     save_preset: bool,
     load_preset_name: String,
@@ -343,6 +365,10 @@ struct ExternalRaySketch {
     #[skip]
     #[serde(skip)]
     page_size_now: Option<PageSize>,
+    /// (c, bounding box of J), for `auto_orientation`
+    #[skip]
+    #[serde(skip)]
+    cached_bbox: Option<((f64, f64), (f64, f64, f64, f64))>,
 }
 
 impl Default for ExternalRaySketch {
@@ -391,6 +417,11 @@ impl Default for ExternalRaySketch {
             level_set_refinement: 4,
             adaptive_refinement: false,
             adaptive_threshold: 0.05,
+            line_color: Color::DARK_GREEN,
+            line_opacity: 1.0,
+            level_set_color: Color::DARK_BLUE,
+            level_set_opacity: 1.0,
+            auto_orientation: false,
             save_preset_name: String::new(),
             save_preset: false,
             load_preset_name: String::new(),
@@ -409,6 +440,7 @@ impl Default for ExternalRaySketch {
             page_override: None,
             runner_page_at_load: None,
             page_size_now: None,
+            cached_bbox: None,
         }
     }
 }
@@ -462,6 +494,11 @@ impl ExternalRaySketch {
             interior_snap_to_larger_level: Some(self.interior_snap_to_larger_level),
             interior_level_spacing: Some(self.interior_level_spacing),
             interior_draw_level_sets: Some(self.interior_draw_level_sets),
+            line_color: Some(self.line_color),
+            line_opacity: Some(self.line_opacity),
+            level_set_color: Some(self.level_set_color),
+            level_set_opacity: Some(self.level_set_opacity),
+            auto_orientation: Some(self.auto_orientation),
         }
     }
 
@@ -510,6 +547,11 @@ impl ExternalRaySketch {
         if let Some(v) = saved.interior_snap_to_larger_level { self.interior_snap_to_larger_level = v; }
         if let Some(v) = saved.interior_level_spacing { self.interior_level_spacing = v; }
         if let Some(v) = saved.interior_draw_level_sets { self.interior_draw_level_sets = v; }
+        if let Some(v) = saved.line_color { self.line_color = v; }
+        if let Some(v) = saved.line_opacity { self.line_opacity = v; }
+        if let Some(v) = saved.level_set_color { self.level_set_color = v; }
+        if let Some(v) = saved.level_set_opacity { self.level_set_opacity = v; }
+        if let Some(v) = saved.auto_orientation { self.auto_orientation = v; }
     }
 
     fn write_preset(&self, name: &str) -> anyhow::Result<()> {
@@ -530,7 +572,7 @@ impl ExternalRaySketch {
             (external, self.line_width_mm),
             (&self.cached_interior.polylines, self.interior_line_width_mm),
         ] {
-            sketch.color(Color::DARK_GREEN).stroke_width(w.max(0.05) * Unit::Mm);
+            sketch.color(with_opacity(self.line_color, self.line_opacity)).stroke_width(w.max(0.05) * Unit::Mm);
             for poly in polys.iter().filter(|p| p.len() >= 2) {
                 sketch.polyline(poly.clone(), false);
             }
@@ -616,41 +658,82 @@ fn choose_angles(p: &RayParams, cfg: &RayConfig) -> (u64, Vec<u64>, Vec<usize>) 
         let base = (0..d as usize).step_by(p.level_set_refinement).collect();
         return (d, nums, base);
     }
-    // Adaptive: bisect angle gaps whose ray ends are further apart than the threshold.
-    // Passes trace to a fixed depth in f64; only the final set is traced to tolerance.
-    let pass_cfg = RayConfig { min_log2_potential: -40.0, ..cfg.clone() };
-    let mut d = den;
-    let mut nums: Vec<u64> = (0..den).collect();
-    loop {
-        let rs = exray::trace_rays::<f64>(p.c, d, &nums, &Keep::default(), &pass_cfg);
-        let mut next = Vec::with_capacity(nums.len() * 2);
-        let mut added = 0;
-        for i in 0..nums.len() {
-            let j = (i + 1) % nums.len();
-            next.push(2 * nums[i]);
-            let (a, b) = (rs.rays[i].end, rs.rays[j].end);
-            if (a.0 - b.0).hypot(a.1 - b.1) > p.adaptive_threshold {
-                // midpoint of n_i/d and n_j/d (wrapping at 1) is (2n_i + 1)/(2d) only for
-                // neighbours one apart at resolution 2d, which holds after doubling.
-                let gap = if j == 0 { nums[0] + d - nums[i] } else { nums[j] - nums[i] };
-                if gap >= 1 {
-                    next.push((2 * nums[i] + gap) % (2 * d));
-                    added += 1;
-                }
-            }
-        }
-        if added == 0 || next.len() > MAX_RAYS || 2 * d >= (1 << 52) {
-            break;
-        }
-        next.sort_unstable();
-        next.dedup();
-        nums = next;
-        d *= 2;
-        println!("adaptive refinement: {} rays at denominator {}", nums.len(), d);
-    }
+    let (d, nums, _) = refine_angles(p, cfg, MAX_RAYS);
     let step = d / den;
     let base = nums.iter().enumerate().filter(|(_, n)| *n % step == 0).map(|(i, _)| i).collect();
     (d, nums, base)
+}
+
+/// Adaptive angles: starting from k/denominator, bisect the angle gaps whose ray ends
+/// are further apart than `adaptive_threshold`, widest first, up to `max_rays` rays.
+/// Returns (D, nums, largest remaining gap in z-units).
+///
+/// The order matters where |λ| of a branch point is close to 1: there an angle
+/// bisection closes the gap only by |λ|^(-1), so it takes dozens of them. Bisecting all
+/// gaps at once spends the budget on gaps that are nearly fine already and leaves the
+/// surroundings of the branch points empty. So each pass takes only the gaps within a
+/// factor 2 of the widest, and with the budget exhausted the remaining gaps are even.
+fn refine_angles(p: &RayParams, cfg: &RayConfig, max_rays: usize) -> (u64, Vec<u64>, f64) {
+    // angles are kept over one fine denominator den·2^bits < 2^52
+    let den = p.denominator as u64;
+    let bits = (0..52).take_while(|&b| (den as u128) << b < 1u128 << 52).last().unwrap_or(0);
+    let d = den << bits;
+    // Ray ends of `nums` in f64 at a fixed depth; only the final set is traced to
+    // tolerance. A ray at angle distance 2^-m from another separates from it at
+    // potential ~2^-m, so the depth has to follow the angle resolution.
+    let ends_of = |nums: &[u64]| -> Vec<(f64, f64)> {
+        let finest = nums.iter().map(|&n| reduced(n, d).1).max().unwrap_or(1);
+        let depth = (finest as f64).log2() + 12.0;
+        let pass_cfg = RayConfig { min_log2_potential: -depth.max(40.0), ..cfg.clone() };
+        let mut out = Vec::with_capacity(nums.len());
+        for chunk in nums.chunks(8192) {
+            out.extend(exray::trace_rays::<f64>(p.c, d, chunk, &Keep::default(), &pass_cfg).rays.iter().map(|r| r.end));
+        }
+        out
+    };
+    let mut nums: Vec<u64> = (0..den).map(|k| k << bits).collect();
+    let mut ends = ends_of(&nums);
+    let mut passes = 0;
+    let widest = loop {
+        let m = nums.len();
+        // (gap in the plane, index of its first ray, midpoint angle); a gap one unit of
+        // 1/d wide cannot be bisected
+        let mut widest = 0.0f64;
+        let mut open: Vec<(f64, u64)> = Vec::new();
+        for i in 0..m {
+            let j = (i + 1) % m;
+            let w = (ends[i].0 - ends[j].0).hypot(ends[i].1 - ends[j].1);
+            let da = if j == 0 { nums[0] + d - nums[i] } else { nums[j] - nums[i] };
+            widest = widest.max(w);
+            if w > p.adaptive_threshold && da >= 2 {
+                open.push((w, (nums[i] + da / 2) % d));
+            }
+        }
+        let room = max_rays.saturating_sub(m);
+        if open.is_empty() || room == 0 {
+            break widest;
+        }
+        open.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let cut = 0.5 * open[0].0;
+        let take = open.partition_point(|g| g.0 >= cut).min(room);
+        let mut new: Vec<u64> = open[..take].iter().map(|g| g.1).collect();
+        new.sort_unstable();
+        let new_ends = ends_of(&new);
+        // merge the sorted lists
+        let mut merged: Vec<(u64, (f64, f64))> =
+            nums.iter().copied().zip(ends.iter().copied()).chain(new.into_iter().zip(new_ends)).collect();
+        merged.sort_by_key(|e| e.0);
+        (nums, ends) = merged.into_iter().unzip();
+        passes += 1;
+    };
+    // coarsest common denominator that still is a multiple of `den`
+    let shift = nums.iter().map(|n| n.trailing_zeros()).min().unwrap_or(0).min(bits);
+    nums.iter_mut().for_each(|n| *n >>= shift);
+    println!(
+        "adaptive refinement: {} rays, denominator {}·2^{}, {passes} passes, widest gap {:.2}× the requested one",
+        nums.len(), den, bits - shift, widest / p.adaptive_threshold
+    );
+    (d >> shift, nums, widest)
 }
 
 fn compute(p: &RayParams) -> (RaySet, Vec<usize>, Vec<(String, String)>) {
@@ -1502,8 +1585,22 @@ impl App for ExternalRaySketch {
             sketch.page_size(p);
             ctx.inspect("page size", format!("{p} from preset (pick a page size to replace it)"));
         }
+        if let Some(p) = sketch.document().metadata().page_size.filter(|_| self.auto_orientation) {
+            let c = (self.c_real, self.c_imaginary);
+            let bbox = match self.cached_bbox {
+                Some((c0, b)) if c0 == c => b,
+                _ => exray::julia_bbox(c),
+            };
+            self.cached_bbox = Some((c, bbox));
+            let q = oriented_page(p, bbox);
+            if q != p {
+                sketch.page_size(q);
+            }
+            ctx.inspect("orientation", format!("{q} (J is {:.2} × {:.2} units)", bbox.1 - bbox.0, bbox.3 - bbox.2));
+        }
         self.page_size_now = sketch.document().metadata().page_size;
 
+        let level_color = with_opacity(self.level_set_color, self.level_set_opacity);
         let params = self.current_params();
 
         // ── Interior rays (independent of the external rays) ──────────────────
@@ -1520,7 +1617,7 @@ impl App for ExternalRaySketch {
             sketch.scale(self.scale / 100.0);
             self.draw_rays(sketch);
             if !self.cached_interior.level_curves.is_empty() {
-                draw_level_sets(sketch, &self.cached_interior.level_curves);
+                draw_level_sets(sketch, level_color, &self.cached_interior.level_curves);
             }
             crop_to_margins(sketch, self.margin_x_cm, self.margin_y_cm);
             return Ok(());
@@ -1557,13 +1654,13 @@ impl App for ExternalRaySketch {
             sketch.scale(self.scale / 100.0);
             self.draw_rays(sketch);
             if !self.cached_interior.level_curves.is_empty() {
-                draw_level_sets(sketch, &self.cached_interior.level_curves);
+                draw_level_sets(sketch, level_color, &self.cached_interior.level_curves);
             }
             if self.draw_level_sets {
                 // level sets through *all* candidates, in angle order: densest where the
                 // rays spread
                 let dc = &self.cached_density;
-                draw_level_sets(sketch, &level_sets_of(&dc.levels, &dc.ends(), self.only_closest_level_set, params.density_simplify_units));
+                draw_level_sets(sketch, level_color, &level_sets_of(&dc.levels, &dc.ends(), self.only_closest_level_set, params.density_simplify_units));
             }
             crop_to_margins(sketch, self.margin_x_cm, self.margin_y_cm);
             return Ok(());
@@ -1618,13 +1715,13 @@ impl App for ExternalRaySketch {
         self.draw_rays(sketch);
 
         if !self.cached_interior.level_curves.is_empty() {
-            draw_level_sets(sketch, &self.cached_interior.level_curves);
+            draw_level_sets(sketch, level_color, &self.cached_interior.level_curves);
         }
         if self.draw_level_sets {
             let levels: Vec<Vec<Option<(f64, f64)>>> =
                 rs.level_points.iter().map(|(_, pts)| pts.iter().map(|&q| Some(q)).collect()).collect();
             let ends: Vec<(f64, f64)> = rs.rays.iter().map(|r| r.end).collect();
-            draw_level_sets(sketch, &level_sets_of(&levels, &ends, self.only_closest_level_set, self.simplify_tolerance_mm / mm_per_unit(self.scale)));
+            draw_level_sets(sketch, level_color, &level_sets_of(&levels, &ends, self.only_closest_level_set, self.simplify_tolerance_mm / mm_per_unit(self.scale)));
         }
 
         crop_to_margins(sketch, self.margin_x_cm, self.margin_y_cm);
@@ -2116,9 +2213,14 @@ fn finish_interior(
     (kept_all.par_iter().map(|p| to_drawing(p)).collect(), culler.stats)
 }
 
+/// `color` at `opacity` (0–1). The colour's own alpha is ignored.
+fn with_opacity(color: Color, opacity: f64) -> Color {
+    Color { a: (opacity.clamp(0.0, 1.0) * 255.0).round() as u8, ..color }
+}
+
 /// Draw level-set curves (z-units).
-fn draw_level_sets(sketch: &mut Sketch, curves: &[Vec<(f64, f64)>]) {
-    sketch.color(Color::DARK_BLUE).stroke_width(0.2 * Unit::Mm);
+fn draw_level_sets(sketch: &mut Sketch, color: Color, curves: &[Vec<(f64, f64)>]) {
+    sketch.color(color).stroke_width(0.2 * Unit::Mm);
     for c in curves {
         sketch.polyline(c.iter().map(|p| (p.0 * 100.0, p.1 * 100.0)).collect::<Vec<_>>(), false);
     }
@@ -2135,7 +2237,115 @@ fn level_sets_of(levels: &[Vec<Option<(f64, f64)>>], ends: &[(f64, f64)], only_c
     curves.into_par_iter().map(|c| exray::simplify_dp(&c, tol)).collect()
 }
 
+// ── Rendering presets without the GUI ─────────────────────────────────────────
+
+/// One GUI update on an A5 landscape runner page.
+fn run_headless(app: &mut ExternalRaySketch) -> anyhow::Result<Sketch> {
+    let mut sketch = Sketch::new();
+    sketch.page_size(PageSize::A5H);
+    let mut ctx = Context {
+        rng: SeedableRng::seed_from_u64(1),
+        time: 0.0,
+        loop_time: 0.0,
+        inspect_variables: &mut Default::default(),
+    };
+    app.update(&mut sketch, &mut ctx)?;
+    Ok(sketch)
+}
+
+/// Draw the preset `name` exactly as the GUI does and write it to `path`. `app` keeps
+/// its caches, so presets for the same c share their rays.
+fn render_preset(app: &mut ExternalRaySketch, name: &str, path: &std::path::Path) -> anyhow::Result<()> {
+    app.read_preset(name)?;
+    // the runner's page at load, so that the preset's page size holds
+    app.runner_page_at_load = Some(PageSize::A5H);
+    let sketch = run_headless(app)?;
+    // a partial file must not look finished to a later run
+    let tmp = path.with_extension("part");
+    sketch.document().to_svg_file(&tmp)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// rays --render DIR [--subfolders] [--jobs N] PRESET...
+fn render_main(args: &[String]) -> anyhow::Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const USAGE: &str = "usage: rays --render DIR [--subfolders] [--jobs N] PRESET...";
+    let (mut dir, mut subfolders, mut jobs, mut names) = (None, false, rayon::current_num_threads(), Vec::new());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--render" => dir = it.next().map(std::path::PathBuf::from),
+            "--subfolders" => subfolders = true,
+            "--jobs" => jobs = it.next().and_then(|v| v.parse().ok()).filter(|&j| j > 0).ok_or_else(|| anyhow::anyhow!(USAGE))?,
+            _ => {
+                anyhow::ensure!(!a.starts_with('-'), "unknown option {a}\n{USAGE}");
+                names.push(a.clone());
+            }
+        }
+    }
+    let dir = dir.ok_or_else(|| anyhow::anyhow!(USAGE))?;
+    anyhow::ensure!(!names.is_empty(), USAGE);
+    let path_of = |n: &str| {
+        let sub = if !subfolders { "" } else if n.ends_with("_layer") { "layer" } else { "other" };
+        dir.join(sub).join(format!("{n}.svg"))
+    };
+    for n in &names {
+        std::fs::create_dir_all(path_of(n).parent().unwrap())?;
+    }
+    let total = names.len();
+    names.retain(|n| !path_of(n).exists());
+    println!("{} to render, {} already there", names.len(), total - names.len());
+    // presets for the same c are drawn by the same app, one after the other
+    let mut groups: Vec<Vec<String>> = Vec::new();
+    let mut index: HashMap<(Option<u64>, Option<u64>), usize> = HashMap::new();
+    for n in names {
+        let p: SavedParams = load_preset("rays", &n).map_err(|e| anyhow::anyhow!("preset {n}: {e}"))?;
+        let key = (p.c_real.map(f64::to_bits), p.c_imaginary.map(f64::to_bits));
+        let i = *index.entry(key).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[i].push(n);
+    }
+    let count: usize = groups.iter().map(|g| g.len()).sum();
+    let (next, done, failed) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
+    let t0 = Instant::now();
+    std::thread::scope(|sc| {
+        for _ in 0..jobs.min(groups.len()) {
+            sc.spawn(|| {
+                // parallel over presets; splitting each one's small loops further costs
+                // more in synchronisation than it gains
+                let threads = (rayon::current_num_threads() / jobs).max(1);
+                let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("thread pool");
+                while let Some(names) = groups.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let mut app = ExternalRaySketch::default();
+                    for name in names {
+                        let t = Instant::now();
+                        let res = pool.install(|| render_preset(&mut app, name, &path_of(name)));
+                        let k = done.fetch_add(1, Ordering::Relaxed) + 1;
+                        match res {
+                            Ok(()) => println!("[{k}/{count} {:.0}s] {name} {:.1}s", t0.elapsed().as_secs_f64(), t.elapsed().as_secs_f64()),
+                            Err(e) => {
+                                failed.fetch_add(1, Ordering::Relaxed);
+                                eprintln!("FAILED {name}: {e:#}");
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let failed = failed.into_inner();
+    anyhow::ensure!(failed == 0, "{failed} presets failed");
+    Ok(())
+}
+
 fn main() -> Result {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--render") {
+        return render_main(&args);
+    }
     ExternalRaySketch::runner()
         .with_page_size_options(PageSize::A5H)
         .with_layout_options(LayoutOptions::Off)
@@ -2145,6 +2355,7 @@ fn main() -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vsvg::PathTrait;
 
     /// Every UI parameter (except the preset controls) is saved and restored by a
     /// preset: perturb each one, save, load into a default sketch, compare.
@@ -2152,17 +2363,21 @@ mod tests {
     fn presets_restore_every_parameter() {
         use serde_json::Value;
         const CONTROLS: [&str; 5] = ["save_preset_name", "save_preset", "load_preset_name", "load_preset", "refresh_presets"];
+        let perturb_color = |v: &Value| -> Value {
+            let c: Color = serde_json::from_value(v.clone()).expect("unhandled parameter type");
+            serde_json::to_value(Color::rgb(c.r + 1, c.g + 2, c.b + 3)).unwrap()
+        };
         let Value::Object(mut fields) = serde_json::to_value(ExternalRaySketch::default()).unwrap() else { panic!() };
         for c in CONTROLS {
             assert!(fields.remove(c).is_some(), "{c}");
         }
         for v in fields.values_mut() {
-            *v = match v {
+            *v = match &*v {
                 Value::Bool(b) => Value::Bool(!*b),
                 Value::String(s) => Value::String(format!("{s}1/7")),
                 Value::Number(n) if n.is_u64() => Value::from(n.as_u64().unwrap() + 3),
                 Value::Number(n) => Value::from(n.as_f64().unwrap() + 0.125),
-                other => panic!("unhandled parameter type {other}"),
+                other => perturb_color(other),
             };
         }
         let mut full = fields.clone();
@@ -2188,6 +2403,19 @@ mod tests {
         c.from_saved_params(serde_json::from_str("{}").unwrap());
         assert_eq!(c.page_override, None);
         assert_eq!(c.scale, ExternalRaySketch::default().scale);
+    }
+
+    /// `auto_orientation` turns the page to J, and the colours reach the paths.
+    #[test]
+    fn orientation_and_colour() {
+        let mut app = ExternalRaySketch { denominator: 16, auto_orientation: true, line_color: Color::BLACK, line_opacity: 0.1, ..Default::default() };
+        for (c, page) in [((-1.0, 0.0), PageSize::A5H), ((0.2822713907669139, 0.5300606175785253), PageSize::A5V), ((0.0, 0.0), PageSize::A5H)] {
+            (app.c_real, app.c_imaginary) = c;
+            let sketch = run_headless(&mut app).unwrap();
+            assert_eq!(sketch.document().metadata().page_size, Some(page), "{c:?}");
+            let colors: Vec<Color> = sketch.document().layers.values().flat_map(|l| l.paths.iter().map(|p| p.metadata().color)).collect();
+            assert!(!colors.is_empty() && colors.iter().all(|&c| c == Color::new(0, 0, 0, 26)));
+        }
     }
 
     /// Headless run of density mode on the rabbit at the GUI's scale; writes an SVG to
@@ -2778,6 +3006,35 @@ mod tests {
             let lv: Vec<Vec<(f64, f64)>> = ic.level_curves.iter().map(|c| c.iter().map(|&(x, y)| (x * 100.0, y * 100.0)).collect()).collect();
             write_interior_svg(&format!("coverage_int_{stop}"), &lv, &ic.polylines);
         }
+    }
+
+    /// c = γ(1/16) lands at a Misiurewicz point whose α has |λ| ≈ 1.17: gaps at the
+    /// branch points close very slowly under angle bisection. The budget must go to the
+    /// widest gaps, so that none is left standing out.
+    #[test]
+    fn refinement_reaches_branch_points() {
+        let p = RayParams {
+            adaptive_refinement: true,
+            adaptive_threshold: 1e-4,
+            ..ExternalRaySketch {
+                c_real: 0.4445568792550437,
+                c_imaginary: 0.40993310830098434,
+                denominator: 256,
+                density_mode: true,
+                ..Default::default()
+            }
+            .current_params()
+        };
+        let cfg = RayConfig { samples_per_doubling: 32, ..Default::default() };
+        let (d, nums, widest) = refine_angles(&p, &cfg, 6000);
+        assert!(nums.len() <= 6000 && nums.windows(2).all(|w| w[0] < w[1]) && *nums.last().unwrap() < d);
+        assert!((0..256).all(|k| nums.binary_search(&(k * (d / 256))).is_ok()), "base angles must stay");
+        // bisecting every gap in each pass leaves one of 0.197 within the same budget
+        assert!(widest < 0.05, "widest gap {widest}");
+        // a budget that suffices must meet the threshold
+        let loose = RayParams { adaptive_threshold: 0.03, ..p };
+        let (_, nums, widest) = refine_angles(&loose, &cfg, 6000);
+        assert!(widest <= 0.03 && nums.len() < 6000, "{widest} with {} rays", nums.len());
     }
 
     /// Density mode: which parameter changes reuse the cached rays.

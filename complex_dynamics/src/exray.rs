@@ -621,6 +621,17 @@ pub fn trace_rays<T: Real>(
     }
 }
 
+/// Bounding box (x0, x1, y0, y1) of J, from the ends of 2048 evenly spaced rays traced
+/// close to J.
+pub fn julia_bbox(c: (f64, f64)) -> (f64, f64, f64, f64) {
+    let cfg = RayConfig { samples_per_doubling: 16, min_log2_potential: -30.0, ..Default::default() };
+    let nums: Vec<u64> = (0..2048).collect();
+    let rs = trace_rays::<f64>(c, 2048, &nums, &Keep::default(), &cfg);
+    rs.rays.iter().fold((f64::MAX, f64::MIN, f64::MAX, f64::MIN), |b, r| {
+        (b.0.min(r.end.0), b.1.max(r.end.0), b.2.min(r.end.1), b.3.max(r.end.1))
+    })
+}
+
 /// dist(z, K) < dist_factor(V)·|ζ|, with ζ = V dz/dV (Milnor's upper estimate).
 pub fn dist_factor(v: f64) -> f64 {
     let g = v * LN_2;

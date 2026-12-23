@@ -79,7 +79,8 @@ changes.
 - **Density mode** (`density_mode`, `max_gap_mm`, `min_sep_mm`): for
   even line density on paper.
   1. Angles are bisected adaptively until neighbouring ray ends on J are at
-     most `max_gap_mm` apart.
+     most `max_gap_mm` apart, widest gaps first. If the limit of 65 536 rays
+     comes first, the gaps that remain are similar in width.
   2. Rays are accepted in priority order: base rays first, then refinement
      depth, bit-reversed within a depth for even coverage.
      `priority_angles` (e.g. `1/7,2/7,4/7` for the rabbit) puts the backward
@@ -143,7 +144,7 @@ changes.
   - `level_set_spacing`: level points only, from a cheap trace without landing
     (≈0.3 s).
   - `max_gap_mm`, `denominator`: only angles not yet cached are traced. The
-    candidate sets are nested.
+    candidate sets largely overlap.
   - `end_tolerance_mm`, `scale`: only rays whose end gap exceeds the new
     tolerance are retraced.
   - `samples_per_doubling`, `double_double`: reused if traced with at least
@@ -159,8 +160,11 @@ changes.
 - **Refinement.** In *uniform* mode the rays are evenly spaced
   (`level_set_refinement` × denominator). In *adaptive* mode
   (`adaptive_refinement`, `adaptive_threshold`) a ray is inserted wherever two
-  neighbouring rays land further apart than the threshold, up to 65 536 rays.
-  This gives smooth level sets near pinched parts of the Julia set.
+  neighbouring rays land further apart than the threshold, widest gaps first,
+  up to 65 536 rays. This gives smooth level sets near pinched parts of the
+  Julia set. Next to branch points with a multiplier |λ| near 1 a gap shrinks
+  only by 1/|λ| per bisection, so gaps can remain there at the angle resolution
+  limit (2⁻⁵²).
 - **Level sets.** Equipotentials are drawn by joining same-potential points
   across all rays (`draw_level_sets`, `level_set_spacing` in sample levels,
   `only_closest_level_set`, which joins the ray ends).
@@ -234,7 +238,15 @@ changes.
     nothing.
   - Speed: the rabbit at 150 px/unit (9 components to depth 2, 1 mm gap) needs
     700 rays, traced and culled in 0.03 s.
-- **Colours.** External and interior rays are dark green, drawn at `line_width_mm` and `interior_line_width_mm`; level sets dark blue.
+- **Colours.** `line_color` and `line_opacity` apply to external and interior rays
+  (default dark green, opaque), drawn at `line_width_mm` and
+  `interior_line_width_mm`; `level_set_color` and `level_set_opacity` to both kinds
+  of level sets (default dark blue, opaque). Overlapping lines add up, so a low
+  opacity previews layers of a light pen. The alpha in the colour picker is ignored.
+- **Orientation.** With `auto_orientation` the page is turned to portrait or
+  landscape to match the bounding box of J (from the ends of 2048 rays). If the box is
+  square to within 1%, as for c = 0, the page stays as it is. This overrides the
+  orientation chosen in the runner panel.
 
 Presets: `rabbit`, `airplane`, `dendrite`, `no_interior`, `filled_rabbit` (density mode inside and out, with interior coverage culling).
 
@@ -245,6 +257,17 @@ panel. Until then, the inspector shows `page size … from preset`, and the pane
 still names the old size. The runner's layout option (Off/Center) cannot be
 read by the sketch and is not saved; the sketch starts with it Off. Presets
 saved before the page size and scale were stored keep the current ones when loaded.
+
+**Rendering presets without the window.** `rays` writes presets as SVG from the
+command line, exactly as the sketch draws them:
+
+```sh
+cargo run --release --bin rays -- --render cull --subfolders NAME...
+```
+
+- `--subfolders` sorts `*_layer` presets into `layer/` and all others into `other/`.
+- `--jobs N` presets are drawn at once (default: one per core). Presets for the same c
+  share their rays. Files that exist are skipped, so an interrupted run can be resumed.
 
 When testing, c = 0 gives the unit circle, c = −0.5 the main cardioid and
 c = −1 the basilica. The default c = i lies on the Mandelbrot boundary, so it
@@ -344,6 +367,20 @@ pair only the point with Im c > 0 is kept.
   - `double_double` for Misiurewicz points. At some of them (c = −2, θ = 1/4) f64
     tracing cuts the rays into preimages of 0, at distances far below the pen width,
     after seconds of refinement; double-double does not.
+
+  With `--template`, the template's page is also turned to portrait or landscape to
+  match the bounding box of J, and the listing says if J is cropped at its scale.
+  `--set KEY=JSON` sets further entries, and `--suffix` keeps variants apart. The
+  `*_layer` presets (black at 10% opacity) were made with
+
+  ```sh
+  cargo run --release --bin pcf_finder -- 0,1-5 --template layer_example --suffix _layer \
+    --denominator 2048 --set auto_orientation=true \
+    --set 'line_color={"r":0,"g":0,"b":0,"a":255}' --set line_opacity=0.1 \
+    --set 'level_set_color={"r":0,"g":0,"b":0,"a":255}' --set level_set_opacity=0.1
+  ```
+
+  Generated presets (`centre_p*`, `mis_n*`) are ignored by git.
 
   Everything else comes from `--template`. Without one it is left out, and `rays`
   keeps its current settings on loading. Existing presets are kept unless
