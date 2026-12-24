@@ -74,7 +74,8 @@ changes.
   - `simplify_tolerance_mm` (default 0.005) is the maximum Douglas–Peucker
     deviation of the drawn polyline from the computed ray.
   - `double_double` switches the whole computation to ~32-digit arithmetic.
-    It is slower and normally unnecessary (see below).
+    It is slower and normally unnecessary (see below). In density mode it applies
+    only to the periodic rays that all others are lifted from.
 
   The inspector shows the certificate, the depth reached and the worst end gap.
 - **Density mode** (`density_mode`, `max_gap_mm`, `min_sep_mm`): for
@@ -121,9 +122,9 @@ changes.
     width) keeps short strokes few. A ray continues across gaps narrower than
     two line widths, and then pieces shorter than two line widths are
     dropped. Skipping still makes many pieces in dense regions: the rabbit at
-    1792 with 12 per 0.3 mm gives 332 000 pieces from 10 000 rays at width 0,
-    and 66 000 at 0.3 mm. Bridged gaps run through full cells, so the
-    coverage goes over the limit there (99.9% of cells ≤ 21 instead of ≤ 16).
+    1792 with 12 per 0.3 mm gives 115 000 pieces from 5564 rays at width 0,
+    and 24 000 at 0.3 mm. Bridged gaps run through full cells, so the
+    coverage goes over the limit there (99.9% of cells ≤ 19 instead of ≤ 15).
 
   **Level-set snapping** (`snap_to_level_sets`, `snap_levels_per_halving`,
   `snap_to_larger_level`): every cut point (a ray's end, and with skipping
@@ -139,18 +140,17 @@ changes.
   coverage limit by up to one level step; with skipping, gaps keep their
   length but shift. Rays drawn in full are not changed.
 
-  With the coverage limit and snapping, the rabbit at 1792 / scale 158 selects
-  in ≈1 s (12 per 0.3 mm: 3720 rays in full, 6244 cut, 98 dropped; 99.9% of
-  cells within the limit).
+  With the coverage limit and snapping, the rabbit at 1792 / scale 158 with
+  `max_gap_mm` 0.5 selects in ≈1.5 s (12 per 0.3 mm: 3550 rays in full, 2002 cut,
+  12 dropped; 99.9% of cells within the limit).
 
-  Rays are cached by exact angle (decimated to end_tolerance/20). A cached ray
+  Rays are cached by exact angle, thinned to within end_tolerance/50. A cached ray
   is reused whenever it was computed at least as accurately as now requested:
   - `min_sep_mm`, simplify tolerance, coverage and snapping settings:
-    selection only (≈0.7–1 s for the rabbit).
+    selection only (≈1.5–2.5 s for the rabbit).
   - `level_set_spacing`: level points only, read off the cached rays.
-  - `max_gap_mm`, `denominator`: only angles not yet cached are traced. The
-    candidate sets largely overlap. The odd part of the denominator must stay
-    the same.
+  - `max_gap_mm`, `denominator`: the angles are searched again, and only rays not
+    yet cached are computed. A denominator with another odd part starts afresh.
   - `end_tolerance_mm`, `scale`: everything is retraced if the tolerance in
     z-units gets smaller.
   - `samples_per_doubling`, `double_double`: reused if traced with at least
@@ -160,9 +160,10 @@ changes.
   Level sets join *all* candidates in angle order, so they are densest exactly
   where the rays spread.
 
-  The rabbit at A4 scale (0.5 / 0.25 mm), with 9424 candidates, 2287 drawn
-  and 0 crossings:
-  - First trace: 8 s, about 160 MB cached.
+  Speed for the rabbit: at 0.5 / 0.25 mm (denominator 2044, scale 195), 6496
+  candidates take 1.6 s and 2263 are drawn, without crossings. At a `max_gap_mm`
+  of 0.05 (1792, scale 158), the limit of 65 536 candidates takes about 4 s, leaves gaps of up to 0.1 mm and
+  caches about 0.6 GB.
 - **Refinement.** In *uniform* mode the rays are evenly spaced
   (`level_set_refinement` × denominator). In *adaptive* mode
   (`adaptive_refinement`, `adaptive_threshold`) a ray is inserted wherever two
@@ -218,10 +219,10 @@ changes.
        `interior_coverage_cell_mm`, `interior_coverage_stops_ray`: the rest
        of the ray in to the centre is skipped) and level-set snapping
        (`interior_snap_to_level_sets`, `interior_snap_to_larger_level`), and
-       the line width (`interior_line_width_mm`), as for external rays. The interior level sets are |φ| = const, every
-       `interior_level_spacing` of hyperbolic distance from the centre,
-       interpolated in |φ| near the centre and in hyperbolic distance further
-       out. A larger level is nearer J, so snapping to it shortens a ray.
+       the line width (`interior_line_width_mm`), as for external rays. The
+       interior level sets are |φ| = const, every `interior_level_spacing` of
+       hyperbolic distance from the centre, interpolated in |φ| near the centre
+       and in hyperbolic distance further out. A larger level is nearer J, so snapping to it shortens a ray.
        Snapping to the smaller level can carry rays cut near the centre all
        the way in, where they converge closer than the simplify tolerance.
        `interior_draw_level_sets` draws these level sets through all
@@ -230,10 +231,10 @@ changes.
     Interior and external rays are culled separately, since they only meet
     at J.
   - Caching: rays are kept by exact angle, so `interior_max_gap_mm` and
-    `interior_denominator` trace only new angles, and `interior_min_sep_mm`
+    `interior_denominator` trace only new angles, and `interior_min_sep_mm`,
     `interior_priority_angles` and the coverage, snapping and interior
-    level-set settings only rerun the culling. `interior_depth` and `interior_min_size_mm` reuse
-    the traced rays of the cycle components and only redo the pull-backs. c,
+    level-set settings only rerun the culling. `interior_depth` and
+    `interior_min_size_mm` reuse the traced rays of the cycle components and only redo the pull-backs. c,
     `interior_symbolic`, `end_tolerance_mm`, `simplify_tolerance_mm` and
     `scale` start again.
   - Every square-root sign is certified, and every point's error is bounded
@@ -254,7 +255,11 @@ changes.
   square to within 1%, as for c = 0, the page stays as it is. This overrides the
   orientation chosen in the runner panel.
 
-Presets: `rabbit`, `airplane`, `dendrite`, `no_interior`, `filled_rabbit` (density mode inside and out, with interior coverage culling).
+Presets: `rabbit`, `airplane`, `dendrite`, `no_interior`; in density mode inside and
+out, with coverage culling, `filled_rabbit`, `filled_rabbit_2`, `flower`,
+`flower_stripes`, `Splattered Rabbit` and `layer_example`. The last two are the
+templates of the generated `*_other` and `*_layer` presets (see
+[`pcf_finder`](#pcf_finder-presets-for-post-critically-finite-parameters)).
 
 A `rays` preset stores every parameter, plus the page size and orientation. The
 page size is the runner's setting, and a sketch cannot change it. So a loaded page
@@ -272,9 +277,9 @@ cargo run --release --bin rays -- --render cull --subfolders NAME...
 ```
 
 - `--subfolders` sorts `*_layer` presets into `layer/` and all others into `other/`.
-- `--jobs N` presets are drawn at once (default: a quarter of the cores; each takes up
-  to 4 GB in density mode). Presets for the same c
-  share their rays. Files that exist are skipped, so an interrupted run can be resumed.
+- `--jobs N` presets are drawn at once (default: a quarter of the cores; each
+  takes up to 4 GB in density mode). Presets for the same c share their rays.
+- Files that exist are skipped, so an interrupted run can be resumed.
 
 When testing, c = 0 gives the unit circle, c = −0.5 the main cardioid and
 c = −1 the basilica. The default c = i lies on the Mandelbrot boundary, so it
@@ -371,23 +376,29 @@ pair only the point with Im c > 0 is kept.
     `--denominator`, with D the angles' common denominator;
   - `interior_denominator`: 0 for Misiurewicz points; for centres 16 unless the
     template has one;
-  - `double_double` for Misiurewicz points. At some of them (c = −2, θ = 1/4) f64
-    tracing cuts the rays into preimages of 0, at distances far below the pen width,
-    after seconds of refinement; double-double does not.
+  - `double_double` for Misiurewicz points. At some of them (c = −2, θ = 1/4),
+    tracing by levels in f64 (outside density mode) cuts the rays into preimages
+    of 0, at distances far below the pen width; double-double does not.
 
   With `--template`, the template's page is also turned to portrait or landscape to
   match the bounding box of J, and the listing says if J is cropped at its scale.
-  `--set KEY=JSON` sets further entries, and `--suffix` keeps variants apart. The
-  `*_layer` presets (black at 10% opacity) were made with
+  `--set KEY=JSON` sets further entries, and `--suffix` keeps variants apart.
+
+  Generated presets (`centre_p*`, `mis_n*`) are ignored by git. These commands
+  recreate them, in two styles: `*_layer` (black at 10% opacity) and `*_other`
+  (opaque black).
 
   ```sh
-  cargo run --release --bin pcf_finder -- 0,1-5 --template layer_example --suffix _layer \
-    --denominator 2048 --set auto_orientation=true \
-    --set 'line_color={"r":0,"g":0,"b":0,"a":255}' --set line_opacity=0.1 \
-    --set 'level_set_color={"r":0,"g":0,"b":0,"a":255}' --set level_set_opacity=0.1
+  black='{"r":0,"g":0,"b":0,"a":255}'
+  cargo run --release --bin pcf_finder -- 0,1-6 2-5,1-5 --template layer_example \
+    --suffix _layer --denominator 2048 --set auto_orientation=true \
+    --set "line_color=$black" --set line_opacity=0.1 \
+    --set "level_set_color=$black" --set level_set_opacity=0.1
+  cargo run --release --bin pcf_finder -- 0,1-6 2-5,1-5 --template "Splattered Rabbit" \
+    --suffix _other --denominator 2048 --set auto_orientation=true \
+    --set "line_color=$black" --set line_opacity=1.0 \
+    --set "level_set_color=$black" --set level_set_opacity=1.0
   ```
-
-  Generated presets (`centre_p*`, `mis_n*`) are ignored by git.
 
   Everything else comes from `--template`. Without one it is left out, and `rays`
   keeps its current settings on loading. Existing presets are kept unless
@@ -434,6 +445,19 @@ module docs in `src/exray.rs` have the full argument; in short:
   with a tolerance in mm. The old greedy `simplify_polyline` has no error bound,
   and with it the rabbit preset already draws 68 crossings even though the
   underlying rays don't cross.
+
+**Density mode** uses the same identity ray by ray (`src/lift.rs`). Only the periodic
+rays k/D′, D′ the odd part of the denominator, are traced as above. Every other ray
+is ±√(w − c) along the points w of the ray at twice its angle, with the sign taken by
+continuity and the landing point lifted along.
+- The work per ray does not depend on how fine its angle is, so angles have up to
+  1024 bits instead of 52.
+- A sign is certain while steps are shorter than the distance to c (q < 1, shown in
+  the inspector). Steps are kept short relative to the distance from the critical
+  orbit, a property that lifting preserves.
+- The tests compare lifted rays with traced ones: ends agree within 2e-6 units.
+- Misiurewicz points rounded to f64 lie slightly outside M. They are lifted too; c
+  counts as outside M only if its potential exceeds 1e-9.
 
 For c ∉ M (Cantor Julia sets), steps below the critical potential cannot be
 certified this way. They are counted as `below_critical`, and `ray_check`
@@ -547,19 +571,19 @@ a = λū. So B(0) = 0, B′(0) = λ and B(1) = 1. For the main cardioid p = 1 an
 
 ## State of the project
 
-- **`rays`** is stable and committed. The only recent change is a higher
-  adaptive-refinement cap: 65 536 rays and a 1e-11 angle floor.
-- **External rays** now use the certified engine (`exray.rs`, uncommitted).
-  All 17 cases of the verification sweep pass (table above). The old
+- **`rays`** is stable. It uses the certified engine (`exray.rs`), and in density mode
+  rays lifted from it (`lift.rs`). All 17 cases of the verification sweep pass (table
+  above); the sweep does not cover lifted rays, which have their own tests. The old
   `riemann_iteration` path remains only as the baseline in `ray_check`.
+- With 65 536 rays, gaps of 0.1–0.5 mm on J can remain at A4 size where branch points
+  repel weakly (e.g. the centres of periods 5 and 6), seen as small light flecks.
 - **`laminations`** works and is committed for satellite, Misiurewicz and
   mating laminations. The Julia-map drawing now goes through `leaf_image.rs`
-  (certified, uncommitted). The exterior is clipped at |w| = 8. Presets save the
+  (certified). The exterior is clipped at |w| = 8. Presets save the
   Julia-map settings; older presets leave them unchanged when loaded.
 - **`pcf_finder`** (Rust) replaces the Sage scripts and writes `rays` presets.
 
 Possible next steps:
-- Commit the ray engine and the Julia-map work.
 - Let `laminations` take its c from `pcf.rs` (the matching centre or
   Misiurewicz point), so the lamination and the Julia set line up
   automatically.
