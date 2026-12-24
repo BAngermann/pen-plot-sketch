@@ -88,6 +88,12 @@ changes.
      R_2θ, so angles can have 1024 bits. Branch points with a multiplier |λ|
      near 1 need them: a gap there shrinks only by 1/|λ| per bit. For c ∉ M rays
      are traced by levels instead, with angles down to 2⁻⁵².
+     With `bisect_all_gaps` every gap is bisected in each pass instead, and
+     refinement ends before the pass that would exceed the limit. This is the
+     method used up to December 2026. Rays gather where few passes suffice, and
+     branch points get light halos, some bridged by straight level-set
+     segments. It chooses the same angles as the old code (tested), at the new
+     speed. If the limit is not reached, the two methods differ little.
   2. Rays are accepted in priority order: base rays first, then refinement
      depth, bit-reversed within a depth for even coverage.
      `priority_angles` (e.g. `1/7,2/7,4/7` for the rabbit) puts the backward
@@ -171,6 +177,7 @@ changes.
   up to 65 536 rays. This gives smooth level sets near pinched parts of the
   Julia set. Angles go down to 2⁻⁵², so gaps can remain at branch points
   with a multiplier |λ| near 1; density mode has no such limit.
+  `bisect_all_gaps` applies here too.
 - **Level sets.** Equipotentials are drawn by joining same-potential points
   across all rays (`draw_level_sets`, `level_set_spacing` in sample levels,
   `only_closest_level_set`, which joins the ray ends).
@@ -197,7 +204,8 @@ changes.
     `interior_max_gap_mm`, `interior_min_sep_mm`) works like the external one:
     1. In each component the angles are bisected until neighbouring ray ends
        on J are at most `interior_max_gap_mm` apart, widest gaps of all
-       components first (up to 65 536 rays).
+       components first (up to 65 536 rays). `interior_bisect_all_gaps` switches
+       to bisecting all gaps in each pass, as for external rays.
     2. Rays are accepted by refinement depth (the k/N fan first), then
        component (cycle components first), bit-reversed within a depth.
        `interior_priority_angles` (e.g. `0` for the rays to each component's

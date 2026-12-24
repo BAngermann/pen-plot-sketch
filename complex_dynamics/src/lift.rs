@@ -212,6 +212,35 @@ pub fn refine_widest(
     }
 }
 
+/// The refinement used before [`refine_widest`]: each pass bisects *all* arcs whose ray
+/// ends are further apart than `threshold`, and a pass that would exceed `max_rays` ends
+/// it. The rays gather where a few passes suffice, and the surroundings of weakly
+/// repelling branch points stay light. Kept for that look.
+pub fn refine_all(
+    mut angles: Vec<Angle>,
+    odd: u64,
+    threshold: f64,
+    max_rays: usize,
+    max_bits: u32,
+    ends_of: &mut dyn FnMut(&[Angle]) -> Vec<(f64, f64)>,
+) -> (Vec<Angle>, f64) {
+    let mut ends = ends_of(&angles);
+    loop {
+        let m = angles.len();
+        let gap = |i: usize| (ends[i].0 - ends[(i + 1) % m].0).hypot(ends[i].1 - ends[(i + 1) % m].1);
+        let widest = (0..m).map(gap).fold(0.0, f64::max);
+        let new: Option<Vec<Angle>> =
+            (0..m).filter(|&i| gap(i) > threshold).map(|i| angles[i].midpoint(&angles[(i + 1) % m], odd, max_bits)).collect();
+        // None: the resolution is used up
+        let Some(new) = new.filter(|n| !n.is_empty() && m + n.len() <= max_rays) else { return (angles, widest) };
+        let new_ends = ends_of(&new);
+        let mut merged: Vec<(Angle, (f64, f64))> =
+            angles.into_iter().zip(ends).chain(new.into_iter().zip(new_ends)).collect();
+        merged.sort_by_key(|e| e.0);
+        (angles, ends) = merged.into_iter().unzip();
+    }
+}
+
 /// A ray from far out to its landing point.
 #[derive(Clone, Default)]
 pub struct LiftedRay {

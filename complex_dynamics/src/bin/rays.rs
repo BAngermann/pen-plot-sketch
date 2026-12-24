@@ -9,7 +9,7 @@
 use complex_dynamics::dd::DD;
 use complex_dynamics::exray::{self, Keep, RayConfig, RaySet};
 use complex_dynamics::interior::{Component, InteriorMap, InteriorRay, InteriorRayConfig};
-use complex_dynamics::lift::{ANGLE_BITS, Angle, LiftedRay, RayTree, Search, refine_widest};
+use complex_dynamics::lift::{ANGLE_BITS, Angle, LiftedRay, RayTree, Search, refine_all, refine_widest};
 use complex_dynamics::*;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -59,6 +59,7 @@ struct SavedParams {
     double_double: Option<bool>,
     density_mode: Option<bool>,
     max_gap_mm: Option<f64>,
+    bisect_all_gaps: Option<bool>,
     min_sep_mm: Option<f64>,
     max_coverage: Option<usize>,
     coverage_cell_mm: Option<f64>,
@@ -76,6 +77,7 @@ struct SavedParams {
     interior_min_size_mm: Option<f64>,
     interior_density_mode: Option<bool>,
     interior_max_gap_mm: Option<f64>,
+    interior_bisect_all_gaps: Option<bool>,
     interior_min_sep_mm: Option<f64>,
     interior_priority_angles: Option<String>,
     interior_max_coverage: Option<usize>,
@@ -108,6 +110,8 @@ struct RayParams {
     double_double: bool,
     density_mode: bool,
     max_gap_units: f64,
+    /// refine by bisecting all gaps in each pass
+    bisect_all: bool,
     /// density mode culling (default = off outside density mode)
     cull: Cull,
     /// snapping levels per halving of the potential (0 unless snapping)
@@ -166,6 +170,12 @@ struct ExternalRaySketch {
     /// Density mode: max distance (mm) between neighbouring ray ends along J
     #[param(slider, min = 0.05, max = 5.0)]
     max_gap_mm: f64,
+
+    /// Where the rays go if the 65 536 allowed do not suffice for `max_gap_mm`. Off: the
+    /// widest gaps are bisected first, so J is covered evenly. On: every gap is bisected
+    /// in each pass (the method up to December 2026), so the rays gather in the easily
+    /// reached parts and leave light halos around branch points
+    bisect_all_gaps: bool,
 
     /// Density mode: rays stop when closer than this (mm) to an already drawn ray (0 = never)
     #[param(slider, min = 0.0, max = 2.0)]
@@ -243,6 +253,9 @@ struct ExternalRaySketch {
     /// Interior density mode: max distance (mm) between neighbouring ray ends along J
     #[param(slider, min = 0.05, max = 5.0)]
     interior_max_gap_mm: f64,
+
+    /// Like `bisect_all_gaps`, for the interior rays
+    interior_bisect_all_gaps: bool,
 
     /// Interior density mode: rays stop when closer than this (mm) to an already drawn
     /// interior ray (0 = never)
@@ -391,6 +404,7 @@ impl Default for ExternalRaySketch {
             double_double: false,
             density_mode: false,
             max_gap_mm: 0.5,
+            bisect_all_gaps: false,
             min_sep_mm: 0.25,
             max_coverage: 0,
             coverage_cell_mm: 0.5,
@@ -408,6 +422,7 @@ impl Default for ExternalRaySketch {
             interior_min_size_mm: 2.0,
             interior_density_mode: false,
             interior_max_gap_mm: 0.5,
+            interior_bisect_all_gaps: false,
             interior_min_sep_mm: 0.25,
             interior_priority_angles: String::new(),
             interior_max_coverage: 0,
@@ -472,6 +487,7 @@ impl ExternalRaySketch {
             double_double: Some(self.double_double),
             density_mode: Some(self.density_mode),
             max_gap_mm: Some(self.max_gap_mm),
+            bisect_all_gaps: Some(self.bisect_all_gaps),
             min_sep_mm: Some(self.min_sep_mm),
             max_coverage: Some(self.max_coverage),
             coverage_cell_mm: Some(self.coverage_cell_mm),
@@ -489,6 +505,7 @@ impl ExternalRaySketch {
             interior_min_size_mm: Some(self.interior_min_size_mm),
             interior_density_mode: Some(self.interior_density_mode),
             interior_max_gap_mm: Some(self.interior_max_gap_mm),
+            interior_bisect_all_gaps: Some(self.interior_bisect_all_gaps),
             interior_min_sep_mm: Some(self.interior_min_sep_mm),
             interior_priority_angles: Some(self.interior_priority_angles.clone()),
             interior_max_coverage: Some(self.interior_max_coverage),
@@ -525,6 +542,7 @@ impl ExternalRaySketch {
         if let Some(v) = saved.double_double { self.double_double = v; }
         if let Some(v) = saved.density_mode { self.density_mode = v; }
         if let Some(v) = saved.max_gap_mm { self.max_gap_mm = v; }
+        if let Some(v) = saved.bisect_all_gaps { self.bisect_all_gaps = v; }
         if let Some(v) = saved.min_sep_mm { self.min_sep_mm = v; }
         if let Some(v) = saved.max_coverage { self.max_coverage = v; }
         if let Some(v) = saved.coverage_cell_mm { self.coverage_cell_mm = v; }
@@ -542,6 +560,7 @@ impl ExternalRaySketch {
         if let Some(v) = saved.interior_min_size_mm { self.interior_min_size_mm = v; }
         if let Some(v) = saved.interior_density_mode { self.interior_density_mode = v; }
         if let Some(v) = saved.interior_max_gap_mm { self.interior_max_gap_mm = v; }
+        if let Some(v) = saved.interior_bisect_all_gaps { self.interior_bisect_all_gaps = v; }
         if let Some(v) = saved.interior_min_sep_mm { self.interior_min_sep_mm = v; }
         if let Some(v) = saved.interior_priority_angles { self.interior_priority_angles = v; }
         if let Some(v) = saved.interior_max_coverage { self.interior_max_coverage = v; }
@@ -594,6 +613,7 @@ impl ExternalRaySketch {
             depth: self.interior_depth,
             min_size: self.interior_min_size_mm / mpu,
             max_gap: if dm { self.interior_max_gap_mm / mpu } else { 0.0 },
+            bisect_all: dm && self.interior_bisect_all_gaps,
             cull: if dm {
                 Cull {
                     min_sep: self.interior_min_sep_mm / mpu,
@@ -628,6 +648,7 @@ impl ExternalRaySketch {
             double_double: self.double_double,
             density_mode: self.density_mode,
             max_gap_units: if self.density_mode { self.max_gap_mm / mm_per_unit(self.scale) } else { 0.0 },
+            bisect_all: self.bisect_all_gaps && (self.density_mode || self.adaptive_refinement),
             cull: if self.density_mode {
                 let mpu = mm_per_unit(self.scale);
                 Cull {
@@ -671,7 +692,7 @@ fn choose_angles(p: &RayParams, cfg: &RayConfig) -> (u64, Vec<u64>, Vec<usize>) 
 
 /// Adaptive angles for tracing by levels: starting from k/denominator, bisect the angle
 /// gaps whose ray ends are further apart than `adaptive_threshold`, widest first
-/// ([`refine_widest`]), up to `max_rays` rays and a resolution of 2^-52.
+/// ([`refine_widest`]) or all in each pass ([`refine_all`]), up to `max_rays` rays and a resolution of 2^-52.
 /// Returns (D, nums, largest remaining gap in z-units).
 fn refine_angles(p: &RayParams, cfg: &RayConfig, max_rays: usize) -> (u64, Vec<u64>, f64) {
     let (odd, base) = base_angles(p.denominator);
@@ -683,7 +704,10 @@ fn refine_angles(p: &RayParams, cfg: &RayConfig, max_rays: usize) -> (u64, Vec<u
     let mut ends_of = |angles: &[Angle]| -> Vec<(f64, f64)> {
         let finest = angles.iter().map(|a| a.bits()).max().unwrap_or(0);
         let depth = (odd as f64).log2() + finest as f64 + 12.0;
-        let pass_cfg = RayConfig { min_log2_potential: -depth.max(40.0), ..cfg.clone() };
+        // `refine_all` keeps the fixed depth it always had: rays that land slowly end
+        // short of J there, which decides where it refines
+        let depth = if p.bisect_all { 40.0 } else { depth.max(40.0) };
+        let pass_cfg = RayConfig { min_log2_potential: -depth, ..cfg.clone() };
         let nums: Vec<u64> = angles.iter().map(|a| a.numerator(bits)).collect();
         let mut out = Vec::with_capacity(nums.len());
         for chunk in nums.chunks(8192) {
@@ -691,7 +715,8 @@ fn refine_angles(p: &RayParams, cfg: &RayConfig, max_rays: usize) -> (u64, Vec<u
         }
         out
     };
-    let (angles, widest) = refine_widest(base, odd, p.adaptive_threshold, max_rays, bits, &mut ends_of);
+    let refine = if p.bisect_all { refine_all } else { refine_widest };
+    let (angles, widest) = refine(base, odd, p.adaptive_threshold, max_rays, bits, &mut ends_of);
     // coarsest common denominator that still is a multiple of `denominator`
     let den = p.denominator as u64;
     let bits = angles.iter().map(|a| a.bits()).max().unwrap_or(0).max(den.trailing_zeros());
@@ -1190,9 +1215,9 @@ struct DensityCache {
     /// by levels only: rays cut at a precritical point; any uncertified steps
     cut: std::collections::HashSet<Angle>,
     uncertified: bool,
-    /// candidate angles for (denominator, max_gap). S and precision only move ray ends
+    /// candidate angles for (denominator, max_gap, bisect_all). S and precision only move ray ends
     /// by ~1e-13, far below any max_gap, so they are not part of the key.
-    angles_key: Option<(usize, u64)>,
+    angles_key: Option<(usize, u64, bool)>,
     angles: Vec<Angle>,
     widest: f64,
     /// level sets for this spacing of the current candidates
@@ -1247,9 +1272,9 @@ impl DensityCache {
         }
         let tree = self.tree.as_mut().unwrap();
         // ── candidate angles ──
-        let akey = (p.denominator, p.max_gap_units.to_bits());
+        let akey = (p.denominator, p.max_gap_units.to_bits(), p.bisect_all);
         let refine = self.angles_key != Some(akey);
-        if refine && self.by_levels {
+        if refine && (self.by_levels || p.bisect_all) {
             let sel = RayParams { adaptive_refinement: true, adaptive_threshold: p.max_gap_units, ..p.clone() };
             let (d, nums, widest) = refine_angles(&sel, &cfg, MAX_RAYS);
             self.angles = nums.iter().map(|&n| Angle::new(n, d.trailing_zeros())).collect();
@@ -1752,6 +1777,8 @@ struct InteriorRequest {
     min_size: f64,
     /// density mode: bisect angles until neighbouring ends are this close (0 = off)
     max_gap: f64,
+    /// density mode: bisect all gaps in each pass, not the widest first
+    bisect_all: bool,
     /// density mode: culling (default = off)
     cull: Cull,
     /// hyperbolic distance between the interior level sets (snapping, drawing)
@@ -1805,7 +1832,7 @@ struct InteriorCache {
     comps: Vec<Component>,
     /// rays by (component index, reduced angle)
     rays: HashMap<(usize, u64, u64), Option<TracedRay>>,
-    sel_key: Option<(usize, u64)>,
+    sel_key: Option<(usize, u64, bool)>,
     /// candidate (component, numerator over N·2^bits), in the default order:
     /// refinement depth, component, bit-reversed position
     candidates: Vec<(usize, u64)>,
@@ -1856,7 +1883,7 @@ impl InteriorCache {
             self.comps_key = Some(ck);
             self.sel_key = None;
         }
-        let sk = (req.den, req.max_gap.to_bits());
+        let sk = (req.den, req.max_gap.to_bits(), req.bisect_all);
         if self.sel_key != Some(sk) {
             self.select(map, req);
             self.sel_key = Some(sk);
@@ -1957,7 +1984,7 @@ impl InteriorCache {
         let mut total: usize = lists.iter().map(|l| l.len()).sum();
         let mut widest;
         let mut capped = false;
-        // widest gaps of all components first, as in `refine_widest`
+        // widest gaps of all components first, as in `refine_widest`, or all in each pass
         loop {
             widest = 0.0f64;
             let mut open: Vec<(f64, usize, u64)> = Vec::new();
@@ -1997,9 +2024,14 @@ impl InteriorCache {
                 capped = true;
                 break;
             }
-            open.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then((a.1, a.2).cmp(&(b.1, b.2))));
-            let cut = 0.5 * open[0].0;
-            open.truncate(open.partition_point(|g| g.0 >= cut).min(room));
+            if req.bisect_all {
+                // by component, in angle order; the last pass is cut off at the limit
+                open.truncate(room);
+            } else {
+                open.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then((a.1, a.2).cmp(&(b.1, b.2))));
+                let cut = 0.5 * open[0].0;
+                open.truncate(open.partition_point(|g| g.0 >= cut).min(room));
+            }
             let mut new: Vec<Vec<u64>> = vec![Vec::new(); lists.len()];
             for &(_, ci, m) in &open {
                 new[ci].push(m);
@@ -2725,6 +2757,7 @@ mod tests {
             |a| a.interior_min_size_mm = 0.5,
             |a| a.interior_density_mode = false,
             |a| a.interior_max_gap_mm = 0.2,
+            |a| a.interior_bisect_all_gaps = true,
             |a| a.interior_min_sep_mm = 0.1,
             |a| a.interior_priority_angles = "0".into(),
         ];
@@ -2738,6 +2771,7 @@ mod tests {
             |a| a.denominator = 30,
             |a| a.density_mode = false,
             |a| a.max_gap_mm = 0.2,
+            |a| a.bisect_all_gaps = true,
             |a| a.min_sep_mm = 0.1,
             |a| a.priority_angles = "1/7".into(),
             |a| a.samples_per_doubling = 128,
@@ -3050,6 +3084,65 @@ mod tests {
         let loose = RayParams { adaptive_threshold: 0.03, ..p };
         let (_, nums, widest) = refine_angles(&loose, &cfg, 6000);
         assert!(widest <= 0.03 && nums.len() < 6000, "{widest} with {} rays", nums.len());
+    }
+
+    /// The refinement as it was up to 11e326c, retracing every ray in each pass.
+    fn refine_all_reference(p: &RayParams, cfg: &RayConfig, max_rays: usize) -> (u64, Vec<u64>) {
+        let den = p.denominator as u64;
+        let pass_cfg = RayConfig { min_log2_potential: -40.0, ..cfg.clone() };
+        let mut d = den;
+        let mut nums: Vec<u64> = (0..den).collect();
+        loop {
+            let rs = exray::trace_rays::<f64>(p.c, d, &nums, &Keep::default(), &pass_cfg);
+            let mut next = Vec::with_capacity(nums.len() * 2);
+            let mut added = 0;
+            for i in 0..nums.len() {
+                let j = (i + 1) % nums.len();
+                next.push(2 * nums[i]);
+                let (a, b) = (rs.rays[i].end, rs.rays[j].end);
+                if (a.0 - b.0).hypot(a.1 - b.1) > p.adaptive_threshold {
+                    // midpoint of n_i/d and n_j/d (wrapping at 1) is (2n_i + 1)/(2d) only for
+                    // neighbours one apart at resolution 2d, which holds after doubling.
+                    let gap = if j == 0 { nums[0] + d - nums[i] } else { nums[j] - nums[i] };
+                    if gap >= 1 {
+                        next.push((2 * nums[i] + gap) % (2 * d));
+                        added += 1;
+                    }
+                }
+            }
+            if added == 0 || next.len() > max_rays || 2 * d >= (1 << 52) {
+                break;
+            }
+            next.sort_unstable();
+            next.dedup();
+            nums = next;
+            d *= 2;
+        }
+        (d, nums)
+    }
+
+    /// `bisect_all_gaps` chooses exactly the angles of the old refinement.
+    #[test]
+    fn bisect_all_gaps_matches_old_refinement() {
+        let cfg = RayConfig { samples_per_doubling: 32, ..Default::default() };
+        // two weakly repelling α (dyadic and other angles), rabbit, dendrite, c ∉ M
+        let cases = [
+            (0.4445568792550437, 0.40993310830098434, 256),
+            (0.3795135880159237, 0.3349323055974976, 248),
+            (-0.12256116687665362, 0.7448617666197442, 224),
+            (0.0, 1.0, 192),
+            (-0.65, 0.76, 256),
+        ];
+        for (c_real, c_imaginary, denominator) in cases {
+            for (gap, max_rays) in [(1e-4, 5000), (0.05, 5000)] {
+                let app = ExternalRaySketch { c_real, c_imaginary, denominator, density_mode: true, bisect_all_gaps: true, ..Default::default() };
+                let p = RayParams { adaptive_refinement: true, adaptive_threshold: gap, ..app.current_params() };
+                let (d0, n0) = refine_all_reference(&p, &cfg, max_rays);
+                let (d1, n1, _) = refine_angles(&p, &cfg, max_rays);
+                assert!(d0 % d1 == 0 && n0.len() == n1.len(), "{c_real}: {} and {} rays", n0.len(), n1.len());
+                assert!(n0.iter().zip(&n1).all(|(a, b)| *a == b * (d0 / d1)), "{c_real}: different angles");
+            }
+        }
     }
 
     /// Density mode: which parameter changes reuse the cached rays.
