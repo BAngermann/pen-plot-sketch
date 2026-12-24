@@ -9,6 +9,7 @@
 use complex_dynamics::dd::DD;
 use complex_dynamics::exray::{self, Keep, RayConfig, RaySet};
 use complex_dynamics::interior::{Component, InteriorMap, InteriorRay, InteriorRayConfig};
+use complex_dynamics::lift::{ANGLE_BITS, Angle, LiftedRay, RayTree, Search, refine_widest};
 use complex_dynamics::*;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,10 @@ fn mm_per_unit(scale: f64) -> f64 {
 
 /// Points further than this from 0 (z-units) are not drawn.
 const CLIP: f64 = 10.0;
+
+/// c counts as outside M if its potential is above this. Below, the rays look as for the
+/// nearby c ∈ M: a Misiurewicz point rounded to f64 has potentials like 2^-60.
+const OUTSIDE_M: f64 = 1e-9;
 
 /// Never trace deeper than this (log₂ of the potential).
 const FLOOR_LOG2_POTENTIAL: f64 = -4000.0;
@@ -664,76 +669,44 @@ fn choose_angles(p: &RayParams, cfg: &RayConfig) -> (u64, Vec<u64>, Vec<usize>) 
     (d, nums, base)
 }
 
-/// Adaptive angles: starting from k/denominator, bisect the angle gaps whose ray ends
-/// are further apart than `adaptive_threshold`, widest first, up to `max_rays` rays.
+/// Adaptive angles for tracing by levels: starting from k/denominator, bisect the angle
+/// gaps whose ray ends are further apart than `adaptive_threshold`, widest first
+/// ([`refine_widest`]), up to `max_rays` rays and a resolution of 2^-52.
 /// Returns (D, nums, largest remaining gap in z-units).
-///
-/// The order matters where |λ| of a branch point is close to 1: there an angle
-/// bisection closes the gap only by |λ|^(-1), so it takes dozens of them. Bisecting all
-/// gaps at once spends the budget on gaps that are nearly fine already and leaves the
-/// surroundings of the branch points empty. So each pass takes only the gaps within a
-/// factor 2 of the widest, and with the budget exhausted the remaining gaps are even.
 fn refine_angles(p: &RayParams, cfg: &RayConfig, max_rays: usize) -> (u64, Vec<u64>, f64) {
-    // angles are kept over one fine denominator den·2^bits < 2^52
-    let den = p.denominator as u64;
-    let bits = (0..52).take_while(|&b| (den as u128) << b < 1u128 << 52).last().unwrap_or(0);
-    let d = den << bits;
-    // Ray ends of `nums` in f64 at a fixed depth; only the final set is traced to
-    // tolerance. A ray at angle distance 2^-m from another separates from it at
-    // potential ~2^-m, so the depth has to follow the angle resolution.
-    let ends_of = |nums: &[u64]| -> Vec<(f64, f64)> {
-        let finest = nums.iter().map(|&n| reduced(n, d).1).max().unwrap_or(1);
-        let depth = (finest as f64).log2() + 12.0;
+    let (odd, base) = base_angles(p.denominator);
+    let bits = (0..52).take_while(|&b| (odd as u128) << b < 1u128 << 52).last().unwrap_or(0);
+    let d = odd << bits;
+    // Ray ends in f64 at a fixed depth; only the final set is traced to tolerance. A ray
+    // at angle distance 2^-m from another separates from it at potential ~2^-m, so the
+    // depth has to follow the angle resolution.
+    let mut ends_of = |angles: &[Angle]| -> Vec<(f64, f64)> {
+        let finest = angles.iter().map(|a| a.bits()).max().unwrap_or(0);
+        let depth = (odd as f64).log2() + finest as f64 + 12.0;
         let pass_cfg = RayConfig { min_log2_potential: -depth.max(40.0), ..cfg.clone() };
+        let nums: Vec<u64> = angles.iter().map(|a| a.numerator(bits)).collect();
         let mut out = Vec::with_capacity(nums.len());
         for chunk in nums.chunks(8192) {
             out.extend(exray::trace_rays::<f64>(p.c, d, chunk, &Keep::default(), &pass_cfg).rays.iter().map(|r| r.end));
         }
         out
     };
-    let mut nums: Vec<u64> = (0..den).map(|k| k << bits).collect();
-    let mut ends = ends_of(&nums);
-    let mut passes = 0;
-    let widest = loop {
-        let m = nums.len();
-        // (gap in the plane, index of its first ray, midpoint angle); a gap one unit of
-        // 1/d wide cannot be bisected
-        let mut widest = 0.0f64;
-        let mut open: Vec<(f64, u64)> = Vec::new();
-        for i in 0..m {
-            let j = (i + 1) % m;
-            let w = (ends[i].0 - ends[j].0).hypot(ends[i].1 - ends[j].1);
-            let da = if j == 0 { nums[0] + d - nums[i] } else { nums[j] - nums[i] };
-            widest = widest.max(w);
-            if w > p.adaptive_threshold && da >= 2 {
-                open.push((w, (nums[i] + da / 2) % d));
-            }
-        }
-        let room = max_rays.saturating_sub(m);
-        if open.is_empty() || room == 0 {
-            break widest;
-        }
-        open.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        let cut = 0.5 * open[0].0;
-        let take = open.partition_point(|g| g.0 >= cut).min(room);
-        let mut new: Vec<u64> = open[..take].iter().map(|g| g.1).collect();
-        new.sort_unstable();
-        let new_ends = ends_of(&new);
-        // merge the sorted lists
-        let mut merged: Vec<(u64, (f64, f64))> =
-            nums.iter().copied().zip(ends.iter().copied()).chain(new.into_iter().zip(new_ends)).collect();
-        merged.sort_by_key(|e| e.0);
-        (nums, ends) = merged.into_iter().unzip();
-        passes += 1;
-    };
-    // coarsest common denominator that still is a multiple of `den`
-    let shift = nums.iter().map(|n| n.trailing_zeros()).min().unwrap_or(0).min(bits);
-    nums.iter_mut().for_each(|n| *n >>= shift);
+    let (angles, widest) = refine_widest(base, odd, p.adaptive_threshold, max_rays, bits, &mut ends_of);
+    // coarsest common denominator that still is a multiple of `denominator`
+    let den = p.denominator as u64;
+    let bits = angles.iter().map(|a| a.bits()).max().unwrap_or(0).max(den.trailing_zeros());
     println!(
-        "adaptive refinement: {} rays, denominator {}·2^{}, {passes} passes, widest gap {:.2}× the requested one",
-        nums.len(), den, bits - shift, widest / p.adaptive_threshold
+        "adaptive refinement: {} rays, denominator {odd}·2^{bits}, widest gap {:.2}× the requested one",
+        angles.len(), widest / p.adaptive_threshold
     );
-    (d >> shift, nums, widest)
+    (odd << bits, angles.iter().map(|a| a.numerator(bits)).collect(), widest)
+}
+
+/// The angles k/den and the odd part of den.
+fn base_angles(den: usize) -> (u64, Vec<Angle>) {
+    let den = den as u64;
+    let s = den.trailing_zeros();
+    (den >> s, (0..den).map(|n| Angle::new(n, s)).collect())
 }
 
 fn compute(p: &RayParams) -> (RaySet, Vec<usize>, Vec<(String, String)>) {
@@ -803,12 +776,6 @@ fn compute(p: &RayParams) -> (RaySet, Vec<usize>, Vec<(String, String)>) {
 }
 
 // ── Density mode ──────────────────────────────────────────────────────────────
-
-/// 2-adic valuation, capped.
-fn v2(n: u64, cap: u32) -> u32 {
-    if n == 0 { cap } else { n.trailing_zeros().min(cap) }
-}
-
 /// Spatial hash of accepted ray points for the min-separation test.
 struct Occupancy {
     cell: f64,
@@ -1202,47 +1169,36 @@ impl Culler {
     }
 }
 
-/// Density mode: choose rays so neighbouring ends on J are ≤ max_gap apart, then accept
-/// them in priority order (base rays first, then by refinement depth, bit-reversed within
-/// a depth for even coverage). Each ray is drawn from J outward until it comes within
-/// min_sep of an accepted ray. Rays are traced in chunks so memory stays bounded.
-/// Returns drawable polylines (z-units, simplified) and inspector info.
-/// One traced ray of density mode, cached by its exact angle.
-struct DensityRay {
-    /// polyline from far out to J, decimated to `min_step`
-    z: Vec<(f64, f64)>,
-    /// log₂ of the potential at each point of `z`
-    lv: Vec<f64>,
-    end: (f64, f64),
-    /// |end − landing point| (0 for rays cut at a precritical point)
-    gap: f64,
-    crashed: bool,
-    /// accuracy it was traced with
-    samples_per_doubling: usize,
-    double_double: bool,
-    /// certificate of the chunk it was traced in (conservative)
-    max_q: f64,
-    uncertified: bool,
-}
-
-/// Density-mode cache. Rays are keyed by their reduced angle n/d, so a ray is reused
-/// across denominators and `max_gap` settings. It is retraced only if it was computed
-/// less accurately than now requested: lower S, f64 where double-double is asked, or
-/// an end gap above the current tolerance. The candidate set, the selection and the
-/// level sets are derived from it and have their own (cheap) keys.
+/// Density-mode cache. Rays are kept in a [`RayTree`], which computes them by lifting
+/// and is reused across denominators with the same odd part and across `max_gap`
+/// settings. It is started afresh if it was computed less accurately than now requested:
+/// lower S, f64 where double-double is asked, or a larger end tolerance. The candidate
+/// set, the selection and the level sets are derived from it and have their own (cheap)
+/// keys.
+///
+/// Where lifting is not possible (c ∉ M: rays may be cut at precritical points), the
+/// tree is filled with rays traced by levels, at angles up to a resolution of 2^-52.
 #[derive(Default)]
 struct DensityCache {
     c: Option<(f64, f64)>,
-    rays: HashMap<(u64, u64), DensityRay>,
+    odd: u64,
+    tree: Option<RayTree>,
+    /// (S, double-double, end tolerance) of the tree
+    accuracy: (usize, bool, f64),
+    /// rays are traced by levels, not lifted
+    by_levels: bool,
+    /// by levels only: rays cut at a precritical point; any uncertified steps
+    cut: std::collections::HashSet<Angle>,
+    uncertified: bool,
     /// candidate angles for (denominator, max_gap). S and precision only move ray ends
     /// by ~1e-13, far below any max_gap, so they are not part of the key.
     angles_key: Option<(usize, u64)>,
-    d: u64,
-    nums: Vec<u64>,
-    /// level sets for (spacing, double_double) of the current candidates
-    levels_key: Option<(usize, bool)>,
+    angles: Vec<Angle>,
+    widest: f64,
+    /// level sets for this spacing of the current candidates
+    levels_key: Option<usize>,
     levels: Vec<Vec<Option<(f64, f64)>>>,
-    /// rays traced in the last update (0 = all reused)
+    /// candidates computed in the last update (0 = all reused)
     traced_last: usize,
     trace_time: f64,
 }
@@ -1257,8 +1213,8 @@ fn reduced(n: u64, d: u64) -> (u64, u64) {
 }
 
 impl DensityCache {
-    fn ray(&self, i: usize) -> Option<&DensityRay> {
-        self.rays.get(&reduced(self.nums[i], self.d))
+    fn ray(&self, i: usize) -> Option<&LiftedRay> {
+        self.tree.as_ref()?.rays.get(&self.angles[i])
     }
 
     /// Bring the cache up to date for `p`. Returns true if the candidate set or any
@@ -1267,9 +1223,9 @@ impl DensityCache {
         let t = Instant::now();
         let mut changed = false;
         self.traced_last = 0;
-        if self.c != Some(p.c) {
-            *self = DensityCache { c: Some(p.c), ..Default::default() };
-            changed = true;
+        let (odd, base) = base_angles(p.denominator);
+        if self.c != Some(p.c) || self.odd != odd {
+            *self = DensityCache { c: Some(p.c), odd, ..Default::default() };
         }
         let cfg = RayConfig {
             samples_per_doubling: p.samples_per_doubling,
@@ -1277,127 +1233,154 @@ impl DensityCache {
             floor_log2_potential: FLOOR_LOG2_POTENTIAL,
             ..Default::default()
         };
+        let tol = p.end_tolerance_units;
+        let (s, dd, tol_now) = self.accuracy;
+        if self.tree.is_none() || s < p.samples_per_doubling || (p.double_double && !dd) || tol < tol_now {
+            let mut tree = RayTree::new(p.c, odd, &cfg, p.double_double, tol);
+            self.by_levels = exray::critical_value_potential(p.c).is_some_and(|v| v > OUTSIDE_M) || tree.ends(&mut Search::default(), &base).is_err();
+            self.tree = Some(tree);
+            self.accuracy = (p.samples_per_doubling, p.double_double, tol);
+            self.cut.clear();
+            self.uncertified = false;
+            self.levels_key = None;
+            changed = true;
+        }
+        let tree = self.tree.as_mut().unwrap();
         // ── candidate angles ──
         let akey = (p.denominator, p.max_gap_units.to_bits());
-        if self.angles_key != Some(akey) {
-            let sel = RayParams {
-                adaptive_refinement: true,
-                adaptive_threshold: p.max_gap_units,
-                level_set_refinement: 1,
-                ..p.clone()
+        let refine = self.angles_key != Some(akey);
+        if refine && self.by_levels {
+            let sel = RayParams { adaptive_refinement: true, adaptive_threshold: p.max_gap_units, ..p.clone() };
+            let (d, nums, widest) = refine_angles(&sel, &cfg, MAX_RAYS);
+            self.angles = nums.iter().map(|&n| Angle::new(n, d.trailing_zeros())).collect();
+            self.widest = widest;
+        } else if refine {
+            let mut search = Search::default();
+            let mut ends_of = |angles: &[Angle]| -> Vec<(f64, f64)> {
+                tree.ends(&mut search, angles).expect("all periodic rays were traced with the first angles")
             };
-            let (d, nums, _) = choose_angles(&sel, &cfg);
-            self.d = d;
-            self.nums = nums;
+            (self.angles, self.widest) = refine_widest(base, odd, p.max_gap_units, MAX_RAYS, ANGLE_BITS, &mut ends_of);
+            println!(
+                "adaptive refinement: {} rays, denominator {odd}·2^{}, widest gap {:.2}× the requested one",
+                self.angles.len(),
+                self.angles.iter().map(|a| a.bits()).max().unwrap_or(0),
+                self.widest / p.max_gap_units
+            );
+        }
+        if refine {
             self.angles_key = Some(akey);
             self.levels_key = None;
             changed = true;
         }
-        // ── rays not cached at the requested accuracy ──
-        let tol = p.end_tolerance_units;
-        let need: Vec<usize> = (0..self.nums.len())
-            .filter(|&i| match self.ray(i) {
-                None => true,
-                Some(r) => {
-                    r.samples_per_doubling < p.samples_per_doubling
-                        || (p.double_double && !r.double_double)
-                        || (!r.crashed && r.gap > tol)
-                }
-            })
-            .collect();
-        const CHUNK: usize = 4096;
-        for chunk in need.chunks(CHUNK) {
-            let chunk_nums: Vec<u64> = chunk.iter().map(|&i| self.nums[i]).collect();
-            let keep = Keep { full: (0..chunk.len()).collect(), min_step: tol / 20.0, ..Default::default() };
-            let lr = if p.double_double {
-                exray::trace_to_landing::<DD>(p.c, self.d, &chunk_nums, &keep, &cfg, tol)
+        // ── rays not in the tree yet ──
+        let need: Vec<Angle> = self.angles.iter().filter(|a| !tree.rays.contains_key(a)).copied().collect();
+        if !need.is_empty() {
+            self.traced_last += need.len();
+            changed = true;
+            if self.by_levels {
+                self.trace_by_levels(p, &cfg, &need);
             } else {
-                exray::trace_to_landing::<f64>(p.c, self.d, &chunk_nums, &keep, &cfg, tol)
-            };
-            let st = &lr.set.stats;
-            let (max_q, uncertified) = (st.max_q, st.uncertified > 0);
-            for (k, mut r) in lr.set.rays.into_iter().enumerate() {
-                // decimation may have dropped the final sample: end exactly at the end
-                if !r.z.is_empty() && r.z.last() != Some(&r.end) {
-                    r.z.push(r.end);
-                    r.z_log2_potential.push(r.end_log2_potential);
-                }
-                self.rays.insert(
-                    reduced(chunk_nums[k], self.d),
-                    DensityRay {
-                        z: r.z,
-                        lv: r.z_log2_potential,
-                        end: r.end,
-                        gap: lr.gap[k],
-                        crashed: r.crash_level.is_some(),
-                        samples_per_doubling: p.samples_per_doubling,
-                        double_double: p.double_double,
-                        max_q,
-                        uncertified,
-                    },
-                );
+                tree.ensure(&need).expect("all periodic rays were traced with the first angles");
             }
         }
-        if !need.is_empty() {
-            self.traced_last = need.len();
-            changed = true;
+        // keep memory bounded: drop rays outside the current candidate set
+        let tree = self.tree.as_mut().unwrap();
+        if tree.rays.len() > 3 * self.angles.len() + 4096 {
+            let cur: std::collections::HashSet<Angle> = self.angles.iter().copied().collect();
+            tree.rays.retain(|k, _| cur.contains(k));
         }
-        // keep memory bounded: drop rays far outside the current candidate set
-        if self.rays.len() > 3 * self.nums.len() + 4096 {
-            let cur: std::collections::HashSet<(u64, u64)> =
-                self.nums.iter().map(|&n| reduced(n, self.d)).collect();
-            self.rays.retain(|k, _| cur.contains(k));
-        }
-        // ── level sets: points at every `spacing`-th level of all candidates. Only
-        // the uniform first-stage trace is needed (no landing), so this is cheap. ──
-        let lkey = (p.level_set_spacing, p.double_double);
-        if want_levels && (changed || self.levels_key != Some(lkey)) {
-            let keep = Keep { level_stride: p.level_set_spacing, ..Default::default() };
-            let rs = if p.double_double {
-                exray::trace_rays::<DD>(p.c, self.d, &self.nums, &keep, &cfg)
-            } else {
-                exray::trace_rays::<f64>(p.c, self.d, &self.nums, &keep, &cfg)
-            };
-            self.levels = rs
-                .level_points
-                .iter()
-                .map(|(lvl, pts)| {
-                    pts.iter()
-                        .zip(&rs.rays)
-                        .map(|(&q, r)| r.crash_level.is_none_or(|c| *lvl < c).then_some(q))
-                        .collect()
+        // ── level sets: the points of all candidates at every `spacing`-th level ──
+        if want_levels && (changed || self.levels_key != Some(p.level_set_spacing)) {
+            let step = p.level_set_spacing.max(1) as f64 / p.samples_per_doubling as f64;
+            let top = cfg.top_potential.log2();
+            let targets: Vec<f64> = (0..).map(|k| top - k as f64 * step).take_while(|&l| l >= cfg.min_log2_potential).collect();
+            let per_ray: Vec<Vec<Option<(f64, f64)>>> = (0..self.angles.len())
+                .into_par_iter()
+                .map(|i| match self.ray(i) {
+                    Some(r) => points_at(r, &targets, !self.cut.contains(&self.angles[i])),
+                    None => vec![None; targets.len()],
                 })
                 .collect();
-            self.levels_key = Some(lkey);
+            self.levels = (0..targets.len()).into_par_iter().map(|k| per_ray.iter().map(|r| r[k]).collect()).collect();
+            self.levels_key = Some(p.level_set_spacing);
         }
         self.trace_time = t.elapsed().as_secs_f64();
         changed
     }
 
+    /// Trace the rays `need` with the engine and put them into the tree.
+    fn trace_by_levels(&mut self, p: &RayParams, cfg: &RayConfig, need: &[Angle]) {
+        let tol = p.end_tolerance_units;
+        let bits = need.iter().map(|a| a.bits()).max().unwrap_or(0);
+        let d = self.odd << bits;
+        let tree = self.tree.as_mut().unwrap();
+        for chunk in need.chunks(4096) {
+            let nums: Vec<u64> = chunk.iter().map(|a| a.numerator(bits)).collect();
+            let keep = Keep { full: (0..chunk.len()).collect(), min_step: tol / 20.0, ..Default::default() };
+            let lr = if p.double_double {
+                exray::trace_to_landing::<DD>(p.c, d, &nums, &keep, cfg, tol)
+            } else {
+                exray::trace_to_landing::<f64>(p.c, d, &nums, &keep, cfg, tol)
+            };
+            self.uncertified |= lr.set.stats.uncertified > 0;
+            let max_q = lr.set.stats.max_q;
+            for (k, mut r) in lr.set.rays.into_iter().enumerate() {
+                // decimation may have dropped the final sample: end exactly at the end
+                if r.z.last() != Some(&r.end) {
+                    r.z.push(r.end);
+                    r.z_log2_potential.push(r.end_log2_potential);
+                }
+                if r.crash_level.is_some() {
+                    self.cut.insert(chunk[k]);
+                }
+                tree.rays.insert(chunk[k], LiftedRay { z: r.z, lv: r.z_log2_potential, gap: lr.gap[k], max_q });
+            }
+        }
+    }
+
     fn ends(&self) -> Vec<(f64, f64)> {
-        (0..self.nums.len()).map(|i| self.ray(i).map(|r| r.end).unwrap_or((f64::NAN, f64::NAN))).collect()
+        (0..self.angles.len()).map(|i| self.ray(i).map(|r| r.end()).unwrap_or((f64::NAN, f64::NAN))).collect()
     }
 
     fn info(&self) -> Vec<(String, String)> {
-        let rays: Vec<&DensityRay> = (0..self.nums.len()).filter_map(|i| self.ray(i)).collect();
-        let max_q = rays.iter().map(|r| r.max_q).fold(0.0, f64::max);
-        let unc = rays.iter().filter(|r| r.uncertified).count();
-        let crashed = rays.iter().filter(|r| r.crashed).count();
+        let rays: Vec<&LiftedRay> = (0..self.angles.len()).filter_map(|i| self.ray(i)).collect();
+        let Some(tree) = &self.tree else { return Vec::new() };
+        let max_q = rays.iter().map(|r| r.max_q).fold(tree.base_max_q, f64::max);
+        let certified = !self.uncertified && tree.base_certified && max_q < 1.0;
         let max_gap = rays.iter().map(|r| r.gap).fold(0.0, f64::max);
         vec![
             ("candidates".into(), format!(
-                "{} rays (denominator {}), {} traced now, {} cached",
-                self.nums.len(), self.d, self.traced_last, self.rays.len()
+                "{} rays (denominator {}·2^{}), {} computed now, {} cached, {}",
+                self.angles.len(), self.odd, self.angles.iter().map(|a| a.bits()).max().unwrap_or(0),
+                self.traced_last, tree.rays.len(), if self.by_levels { "traced by levels" } else { "lifted" }
             )),
-            ("certificate".into(), if unc == 0 {
-                format!("all steps certified (max q = {max_q:.3}); {crashed} rays cut at precritical points")
-            } else {
-                format!("{unc} rays from chunks with uncertified steps; {crashed} rays cut at precritical points")
-            }),
+            ("widest gap on J".into(), format!("{:.2e} units", self.widest)),
+            ("certificate".into(), format!(
+                "{} (max q = {max_q:.3}); {} rays cut at precritical points",
+                if certified { "all steps certified" } else { "UNCERTIFIED steps" }, self.cut.len()
+            )),
             ("max end gap".into(), format!("{max_gap:.2e} units")),
             ("trace time".into(), format!("{:.2}s", self.trace_time)),
         ]
     }
+}
+
+/// The points of a ray at the log₂ potentials `targets` (decreasing). Past the end of the
+/// polyline a landing ray stays at its landing point; a cut one has no points there.
+fn points_at(r: &LiftedRay, targets: &[f64], lands: bool) -> Vec<Option<(f64, f64)>> {
+    let mut i = 0;
+    targets
+        .iter()
+        .map(|&l| {
+            while i + 1 < r.lv.len() && r.lv[i + 1] > l {
+                i += 1;
+            }
+            let Some(&next) = r.lv.get(i + 1) else { return lands.then(|| r.end()) };
+            let (a, b, h) = (r.z[i], r.z[i + 1], r.lv[i] - next);
+            let t = if h > 0.0 { ((r.lv[i] - l) / h).clamp(0.0, 1.0) } else { 1.0 };
+            Some((a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1)))
+        })
+        .collect()
 }
 
 /// Parse "1/7, 2/7 4/7" (or "0") into reduced fractions in [0, 1); invalid entries are skipped.
@@ -1433,6 +1416,19 @@ fn pullback_depth(n: u64, d: u64, prio: &[(u64, u64)]) -> Option<u32> {
     None
 }
 
+/// [`pullback_depth`] for a candidate angle; `prio` as angles over the same odd part.
+fn angle_pullback_depth(mut a: Angle, odd: u64, prio: &[Angle]) -> Option<u32> {
+    if prio.is_empty() {
+        return None;
+    }
+    // once periodic, 128 more steps cover every period that matters for the priority
+    (0..a.bits() + 128).find(|_| {
+        let hit = prio.contains(&a);
+        a = a.double(odd);
+        hit
+    })
+}
+
 /// Density mode selection: walk the candidates in priority order and keep each ray from
 /// J outward until it comes within `min_sep` of an already accepted ray.
 /// Returns the polylines and info lines.
@@ -1444,13 +1440,13 @@ fn select_density(dc: &DensityCache, p: &RayParams) -> (Vec<Vec<(f64, f64)>>, Ve
     // Priority: (1) pullback depth k into `priority_angles` (others last), (2) adaptive
     // refinement depth (base fan first), (3) bit-reversed within a depth, which spreads
     // consecutive rays evenly around the circle.
-    let j_max = (dc.d / p.denominator as u64).trailing_zeros();
-    let prio: Vec<Option<u32>> = dc.nums.par_iter().map(|&n| pullback_depth(n, dc.d, &p.priority)).collect();
-    let mut order: Vec<usize> = (0..dc.nums.len()).collect();
-    order.sort_by_key(|&i| {
-        let n = dc.nums[i];
-        let depth = j_max - v2(n, j_max);
-        (prio[i].unwrap_or(u32::MAX), depth, (n >> (j_max - depth)).reverse_bits())
+    let base_bits = p.denominator.trailing_zeros();
+    let prio_angles: Vec<Angle> = p.priority.iter().filter_map(|&(a, b)| Angle::from_fraction(a, b, dc.odd)).collect();
+    let prio: Vec<Option<u32>> = dc.angles.par_iter().map(|&a| angle_pullback_depth(a, dc.odd, &prio_angles)).collect();
+    let mut order: Vec<usize> = (0..dc.angles.len()).collect();
+    order.sort_by_cached_key(|&i| {
+        let a = dc.angles[i];
+        (prio[i].unwrap_or(u32::MAX), a.bits().max(base_bits), a.bit_reversed())
     });
     // Rays landing at the same point (α and its preimages carry 3 rays each in the
     // rabbit) all start there, so they would block each other at once. They never
@@ -1626,7 +1622,7 @@ impl App for ExternalRaySketch {
         // ── External rays ─────────────────────────────────────────────────────
         let needs_recompute = !self.cache_valid || params != self.cached_params;
         if params.density_mode {
-            let changed = self.cached_density.update(&params, self.draw_level_sets);
+            let changed = self.cached_density.update(&params, self.draw_level_sets && !self.only_closest_level_set);
             // the selection depends only on the candidate rays, min_sep and the
             // simplify tolerance
             let sel_key = (params.cull.clone(), params.density_simplify_units.to_bits(), params.priority.clone(), params.snap_levels.to_bits());
@@ -1731,8 +1727,10 @@ impl App for ExternalRaySketch {
 
 // ── Interior rays ─────────────────────────────────────────────────────────────
 
-/// Angles are kept as numerators over N·2^ANGLE_BITS, so refinement only halves gaps.
-const ANGLE_BITS: u32 = 40;
+/// Angles are kept as numerators over N·2^bits < 2^62, so refinement only halves gaps.
+fn interior_bits(n: u64) -> u32 {
+    n.leading_zeros().saturating_sub(2)
+}
 
 /// Cap on interior rays (all components) in density mode.
 const MAX_INTERIOR_RAYS: usize = 65536;
@@ -1808,7 +1806,7 @@ struct InteriorCache {
     /// rays by (component index, reduced angle)
     rays: HashMap<(usize, u64, u64), Option<TracedRay>>,
     sel_key: Option<(usize, u64)>,
-    /// candidate (component, numerator over N·2^ANGLE_BITS), in the default order:
+    /// candidate (component, numerator over N·2^bits), in the default order:
     /// refinement depth, component, bit-reversed position
     candidates: Vec<(usize, u64)>,
     order_key: Option<Vec<(u64, u64)>>,
@@ -1952,59 +1950,74 @@ impl InteriorCache {
             ..Default::default()
         };
         let n = req.den as u64;
-        let dd = n << ANGLE_BITS;
-        let mut lists: Vec<Vec<u64>> = vec![(0..n).map(|k| k << ANGLE_BITS).collect(); self.comps.len()];
-        let mut traced = 0;
+        let bits = interior_bits(n);
+        let dd = n << bits;
+        let mut lists: Vec<Vec<u64>> = vec![(0..n).map(|k| k << bits).collect(); self.comps.len()];
+        let mut traced = ensure_interior(map, &cfg, req.symbolic, &self.comps, &lists, dd, &mut self.base, &mut self.rays);
+        let mut total: usize = lists.iter().map(|l| l.len()).sum();
+        let mut widest;
         let mut capped = false;
+        // widest gaps of all components first, as in `refine_widest`
         loop {
-            traced += ensure_interior(map, &cfg, req.symbolic, &self.comps, &lists, dd, &mut self.base, &mut self.rays);
-            if req.max_gap <= 0.0 {
-                break;
-            }
-            let total: usize = lists.iter().map(|l| l.len()).sum();
-            let mut added = 0;
-            for (ci, list) in lists.iter_mut().enumerate() {
-                let end = |m: u64| {
-                    let (a, b) = reduced(m, dd);
-                    self.rays.get(&(ci, a, b))?.as_ref()?.z.last().copied()
-                };
+            widest = 0.0f64;
+            let mut open: Vec<(f64, usize, u64)> = Vec::new();
+            for (ci, list) in lists.iter().enumerate() {
                 let len = list.len();
-                let mut next = Vec::with_capacity(2 * len);
+                let ends: Vec<Option<(f64, f64)>> = list
+                    .iter()
+                    .map(|&m| {
+                        let (a, b) = reduced(m, dd);
+                        self.rays.get(&(ci, a, b))?.as_ref()?.z.last().copied()
+                    })
+                    .collect();
                 for i in 0..len {
-                    next.push(list[i]);
                     let j = (i + 1) % len;
                     let gap = match (list[j] + dd - list[i]) % dd {
                         0 => dd,
                         g => g,
                     };
-                    if gap < 2 {
-                        continue;
+                    let w = match (ends[i], ends[j]) {
+                        _ if len == 1 => f64::INFINITY,
+                        (Some(a), Some(b)) => (a.0 - b.0).hypot(a.1 - b.1),
+                        _ => 0.0,
+                    };
+                    if len > 1 {
+                        widest = widest.max(w);
                     }
-                    let split = len == 1
-                        || matches!((end(list[i]), end(list[j])), (Some(a), Some(b)) if (a.0 - b.0).hypot(a.1 - b.1) > req.max_gap);
-                    if split {
-                        if total + added >= MAX_INTERIOR_RAYS {
-                            capped = true;
-                            continue;
-                        }
-                        next.push((list[i] + gap / 2) % dd);
-                        added += 1;
+                    if w > req.max_gap && gap >= 2 {
+                        open.push((w, ci, (list[i] + gap / 2) % dd));
                     }
                 }
-                next.sort_unstable();
-                *list = next;
             }
-            if added == 0 {
+            if req.max_gap <= 0.0 || open.is_empty() {
                 break;
+            }
+            let room = MAX_INTERIOR_RAYS.saturating_sub(total);
+            if room == 0 {
+                capped = true;
+                break;
+            }
+            open.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then((a.1, a.2).cmp(&(b.1, b.2))));
+            let cut = 0.5 * open[0].0;
+            open.truncate(open.partition_point(|g| g.0 >= cut).min(room));
+            let mut new: Vec<Vec<u64>> = vec![Vec::new(); lists.len()];
+            for &(_, ci, m) in &open {
+                new[ci].push(m);
+            }
+            traced += ensure_interior(map, &cfg, req.symbolic, &self.comps, &new, dd, &mut self.base, &mut self.rays);
+            total += open.len();
+            for (list, add) in lists.iter_mut().zip(new) {
+                list.extend(add);
+                list.sort_unstable();
             }
         }
         // drawing order
-        let level = |m: u64| ANGLE_BITS - m.trailing_zeros().min(ANGLE_BITS);
+        let level = |m: u64| bits - m.trailing_zeros().min(bits);
         let mut sel: Vec<(usize, u64)> =
             lists.iter().enumerate().flat_map(|(ci, l)| l.iter().map(move |&m| (ci, m))).collect();
         sel.sort_by_key(|&(ci, m)| {
             let l = level(m);
-            (l, ci, (m >> (ANGLE_BITS - l)).reverse_bits())
+            (l, ci, (m >> (bits - l)).reverse_bits())
         });
         // keep memory bounded: drop rays of earlier selections
         if self.rays.len() > 3 * sel.len() + 4096 {
@@ -2063,7 +2076,7 @@ impl InteriorCache {
                     if unc == 0 { "all signs certified".to_string() } else { format!("{unc} UNCERTIFIED signs") },
                     if not_reached > 0 { format!(", {not_reached} did not reach J") } else { String::new() },
                     if failed > 0 { format!(", {failed} failed") } else { String::new() },
-                    if capped { format!(", capped at {MAX_INTERIOR_RAYS} rays") } else { String::new() },
+                    if capped { format!(", capped at {MAX_INTERIOR_RAYS} rays with gaps up to {widest:.1e}") } else { String::new() },
                     t.elapsed().as_secs_f64()
                 ),
             ),
@@ -2271,7 +2284,9 @@ fn render_preset(app: &mut ExternalRaySketch, name: &str, path: &std::path::Path
 fn render_main(args: &[String]) -> anyhow::Result<()> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     const USAGE: &str = "usage: rays --render DIR [--subfolders] [--jobs N] PRESET...";
-    let (mut dir, mut subfolders, mut jobs, mut names) = (None, false, rayon::current_num_threads(), Vec::new());
+    // a drawing in density mode takes 3-4 GB
+    let default_jobs = (rayon::current_num_threads() / 4).max(1);
+    let (mut dir, mut subfolders, mut jobs, mut names) = (None, false, default_jobs, Vec::new());
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -2449,10 +2464,10 @@ mod tests {
         for (k, v) in &info {
             println!("{k}: {v}");
         }
-        let stored: usize = tr.rays.values().map(|r| r.z.len()).sum();
+        let stored: usize = tr.tree.as_ref().unwrap().rays.values().map(|r| r.z.len()).sum();
         println!(
             "trace {:.2}s ({} candidates, {} stored points ≈ {} MB, {} level sets), selection {:.2}s",
-            (t1 - t0).as_secs_f64(), tr.nums.len(), stored, stored * 16 / 1_000_000, tr.levels.len(),
+            (t1 - t0).as_secs_f64(), tr.angles.len(), stored, stored * 16 / 1_000_000, tr.levels.len(),
             t1.elapsed().as_secs_f64()
         );
         // level spacing: no rays retraced
@@ -2521,7 +2536,7 @@ mod tests {
         }
     }
 
-    /// End of the ray drawn for (component, numerator over N·2^ANGLE_BITS).
+    /// End of the ray drawn for (component, numerator over N·2^bits).
     fn interior_end(ic: &InteriorCache, ci: usize, m: u64) -> Option<(f64, f64)> {
         let (a, b) = reduced(m, ic.sel_den);
         ic.rays.get(&(ci, a, b))?.as_ref()?.z.last().copied()
@@ -2564,7 +2579,7 @@ mod tests {
         let tol = p.end_tolerance_units;
         let mut worst: f64 = 0.0;
         for &(ci, m) in &ic.selected {
-            let k = m >> ANGLE_BITS;
+            let k = m / (ic.sel_den / app.interior_denominator as u64);
             let l = exray::landing_point::<DD>(&rs, rs.rays[base[k as usize]].num).unwrap().z;
             let e = interior_end(&ic, ci, m).unwrap();
             worst = worst.max((e.0 - l.0).hypot(e.1 - l.1));
@@ -2898,7 +2913,7 @@ mod tests {
             // every candidate's crossings of the snapping levels
             let cell = 1e-3;
             let mut grid: HashMap<(i64, i64), Vec<(f64, f64)>> = HashMap::new();
-            for i in 0..dc.nums.len() {
+            for i in 0..dc.angles.len() {
                 let r = dc.ray(i).unwrap();
                 assert_eq!(r.z.len(), r.lv.len());
                 let (pts, lv): (Vec<(f64, f64)>, Vec<f64>) =
@@ -3052,9 +3067,9 @@ mod tests {
             dc.traced_last
         };
         let n0 = upd(&app, &mut dc);
-        assert_eq!(n0, dc.nums.len());
+        assert_eq!(n0, dc.angles.len());
         assert!(dc.levels.len() > 10, "{} level sets", dc.levels.len());
-        assert!(dc.levels.iter().all(|l| l.len() == dc.nums.len() && l.iter().all(|q| q.is_some())));
+        assert!(dc.levels.iter().all(|l| l.len() == dc.angles.len() && l.iter().all(|q| q.is_some())));
         let curves = level_sets_of(&dc.levels, &dc.ends(), false, 0.0);
         assert!(curves.iter().all(|c| c.first() == c.last()), "rabbit level sets are closed");
         let pts = |v: &Vec<Vec<(f64, f64)>>| v.iter().map(|l| l.len()).sum::<usize>();
@@ -3082,25 +3097,25 @@ mod tests {
         // smaller max_gap: only the new angles
         app.max_gap_mm /= 4.0;
         let n_new = upd(&app, &mut dc);
-        assert!(n_new > 0 && n_new < dc.nums.len(), "{n_new} of {}", dc.nums.len());
+        assert!(n_new > 0 && n_new < dc.angles.len(), "{n_new} of {}", dc.angles.len());
         // doubling the denominator reuses the even numerators
-        let before = dc.nums.len();
+        let before = dc.angles.len();
         app.denominator = 128;
         let n_new = upd(&app, &mut dc);
-        assert!(n_new < dc.nums.len(), "{n_new} of {} (was {before})", dc.nums.len());
+        assert!(n_new < dc.angles.len(), "{n_new} of {} (was {before})", dc.angles.len());
         // stricter tolerance: only rays above it are retraced
         app.end_tolerance_mm /= 20.0;
         let n_new = upd(&app, &mut dc);
-        let max_gap = (0..dc.nums.len()).filter_map(|i| dc.ray(i)).map(|r| r.gap).fold(0.0, f64::max);
+        let max_gap = (0..dc.angles.len()).filter_map(|i| dc.ray(i)).map(|r| r.gap).fold(0.0, f64::max);
         assert!(max_gap <= app.current_params().end_tolerance_units, "{max_gap}");
-        eprintln!("stricter tolerance retraced {n_new} of {}", dc.nums.len());
+        eprintln!("stricter tolerance retraced {n_new} of {}", dc.angles.len());
         // higher S or double-double: retrace
         app.samples_per_doubling = 128;
-        assert_eq!(upd(&app, &mut dc), dc.nums.len());
+        assert_eq!(upd(&app, &mut dc), dc.angles.len());
         // c: everything new
         app.c_real = -1.0;
         app.c_imaginary = 0.0;
-        assert_eq!(upd(&app, &mut dc), dc.nums.len());
+        assert_eq!(upd(&app, &mut dc), dc.angles.len());
     }
 
     #[test]

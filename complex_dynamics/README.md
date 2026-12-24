@@ -15,6 +15,7 @@ complex_dynamics/
 │   ├── exray.rs            certified external-ray engine (pull-back on the doubling closure)
 │   ├── dd.rs               f64 / double-double (xprec) scalar + complex type for the engine
 │   ├── leaf_image.rs       certified images of lamination leaves under Φ⁻¹ (laminations' Julia map)
+│   ├── lift.rs             external rays by lifting, at angles of up to 1024 bits (density mode)
 │   ├── interior.rs         interior Riemann maps of the bounded Fatou components, interior rays, welding
 │   ├── pcf.rs              centres and Misiurewicz points with their external angles
 │   └── bin/
@@ -80,7 +81,12 @@ changes.
   even line density on paper.
   1. Angles are bisected adaptively until neighbouring ray ends on J are at
      most `max_gap_mm` apart, widest gaps first. If the limit of 65 536 rays
-     comes first, the gaps that remain are similar in width.
+     comes first, the gaps that remain are similar in width. A bisection that
+     lands almost on a neighbouring ray is skipped and the wide part searched
+     further. Rays are computed by lifting (`lift.rs`): R_θ is a preimage of
+     R_2θ, so angles can have 1024 bits. Branch points with a multiplier |λ|
+     near 1 need them: a gap there shrinks only by 1/|λ| per bit. For c ∉ M rays
+     are traced by levels instead, with angles down to 2⁻⁵².
   2. Rays are accepted in priority order: base rays first, then refinement
      depth, bit-reversed within a depth for even coverage.
      `priority_angles` (e.g. `1/7,2/7,4/7` for the rabbit) puts the backward
@@ -141,12 +147,12 @@ changes.
   is reused whenever it was computed at least as accurately as now requested:
   - `min_sep_mm`, simplify tolerance, coverage and snapping settings:
     selection only (≈0.7–1 s for the rabbit).
-  - `level_set_spacing`: level points only, from a cheap trace without landing
-    (≈0.3 s).
+  - `level_set_spacing`: level points only, read off the cached rays.
   - `max_gap_mm`, `denominator`: only angles not yet cached are traced. The
-    candidate sets largely overlap.
-  - `end_tolerance_mm`, `scale`: only rays whose end gap exceeds the new
-    tolerance are retraced.
+    candidate sets largely overlap. The odd part of the denominator must stay
+    the same.
+  - `end_tolerance_mm`, `scale`: everything is retraced if the tolerance in
+    z-units gets smaller.
   - `samples_per_doubling`, `double_double`: reused if traced with at least
     this S, or in double-double.
   - c: everything is retraced.
@@ -162,9 +168,8 @@ changes.
   (`adaptive_refinement`, `adaptive_threshold`) a ray is inserted wherever two
   neighbouring rays land further apart than the threshold, widest gaps first,
   up to 65 536 rays. This gives smooth level sets near pinched parts of the
-  Julia set. Next to branch points with a multiplier |λ| near 1 a gap shrinks
-  only by 1/|λ| per bisection, so gaps can remain there at the angle resolution
-  limit (2⁻⁵²).
+  Julia set. Angles go down to 2⁻⁵², so gaps can remain at branch points
+  with a multiplier |λ| near 1; density mode has no such limit.
 - **Level sets.** Equipotentials are drawn by joining same-potential points
   across all rays (`draw_level_sets`, `level_set_spacing` in sample levels,
   `only_closest_level_set`, which joins the ray ends).
@@ -190,7 +195,8 @@ changes.
   - **Interior density mode** (`interior_density_mode`,
     `interior_max_gap_mm`, `interior_min_sep_mm`) works like the external one:
     1. In each component the angles are bisected until neighbouring ray ends
-       on J are at most `interior_max_gap_mm` apart (up to 65 536 rays).
+       on J are at most `interior_max_gap_mm` apart, widest gaps of all
+       components first (up to 65 536 rays).
     2. Rays are accepted by refinement depth (the k/N fan first), then
        component (cycle components first), bit-reversed within a depth.
        `interior_priority_angles` (e.g. `0` for the rays to each component's
@@ -266,7 +272,8 @@ cargo run --release --bin rays -- --render cull --subfolders NAME...
 ```
 
 - `--subfolders` sorts `*_layer` presets into `layer/` and all others into `other/`.
-- `--jobs N` presets are drawn at once (default: one per core). Presets for the same c
+- `--jobs N` presets are drawn at once (default: a quarter of the cores; each takes up
+  to 4 GB in density mode). Presets for the same c
   share their rays. Files that exist are skipped, so an interrupted run can be resumed.
 
 When testing, c = 0 gives the unit circle, c = −0.5 the main cardioid and

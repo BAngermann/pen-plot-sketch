@@ -264,7 +264,7 @@ fn koebe_factor(log2_pa: f64, log2_pb: f64, p0: f64) -> Option<f64> {
 /// Initial band: R_θ(V) for V ≥ V₀/2, by pulling ψ(W) ≈ W − c/(2W) back from a huge
 /// equipotential (|W| ≥ 2^200, where the neglected O(W⁻³) term is below DD precision).
 /// Branches here are unambiguous: |R − w| ≈ |c|/(2|w|) ≪ |w|.
-fn initial_point<T: Real>(num: u64, den: u64, v: T, c: Cx<T>) -> (Cx<T>, Cx<f64>) {
+pub fn initial_point<T: Real>(num: u64, den: u64, v: T, c: Cx<T>) -> (Cx<T>, Cx<f64>) {
     let mut m = 0u32;
     while v.as_f64() * 2f64.powi(m as i32) < 200.0 {
         m += 1;
@@ -872,7 +872,7 @@ pub fn trace_to_landing<T: Real>(
             level_stride: 0,
             // retraced rays can be very long (deep or finely sampled): decimate the
             // stored polyline to 1/20 of the end tolerance
-            min_step: tol / 20.0,
+            min_step: if keep.min_step > 0.0 { keep.min_step } else { tol / 20.0 },
             store_zeta: false,
             probes: Vec::new(),
         };
