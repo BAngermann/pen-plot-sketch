@@ -99,6 +99,14 @@ pub fn oriented_page(page: PageSize, bbox: (f64, f64, f64, f64)) -> PageSize {
     if turn { page.flip() } else { page }
 }
 
+/// The page minus the margins (cm), as (x0, y0, x1, y1) in px.
+pub fn plotting_area(sketch: &whiskers::prelude::Sketch, margin_x_cm: f64, margin_y_cm: f64) -> (f64, f64, f64, f64) {
+    let (w, h) = (sketch.width(), sketch.height());
+    let mx = f64::from(margin_x_cm.max(0.0) * Unit::Cm).min(w / 2.0);
+    let my = f64::from(margin_y_cm.max(0.0) * Unit::Cm).min(h / 2.0);
+    (mx, my, w - mx, h - my)
+}
+
 /// Crop everything drawn so far to the page minus the margins (cm; `margin_x` left and
 /// right, `margin_y` top and bottom). Uses vsvg's exact crop: line segments are cut at
 /// their intersection with the boundary, Bézier curves (arcs, circles) at the
@@ -107,11 +115,9 @@ pub fn oriented_page(page: PageSize, bbox: (f64, f64, f64, f64)) -> PageSize {
 /// The margins are symmetric, so the runner's "Centered" layout (applied after
 /// `update`) keeps the cropped content inside them.
 pub fn crop_to_margins(sketch: &mut whiskers::prelude::Sketch, margin_x_cm: f64, margin_y_cm: f64) {
-    let (w, h) = (sketch.width(), sketch.height());
-    let mx = f64::from(margin_x_cm.max(0.0) * Unit::Cm).min(w / 2.0);
-    let my = f64::from(margin_y_cm.max(0.0) * Unit::Cm).min(h / 2.0);
+    let (x0, y0, x1, y1) = plotting_area(sketch, margin_x_cm, margin_y_cm);
     let doc = sketch.document_mut();
-    doc.crop(mx, my, w - mx, h - my);
+    doc.crop(x0, y0, x1, y1);
     // cropping can leave paths with no segments
     for layer in doc.layers.values_mut() {
         layer.paths.retain(|p| p.data.elements().len() > 1);

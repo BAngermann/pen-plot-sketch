@@ -15,7 +15,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::Instant;
-use vsvg::{Color, DocumentTrait};
+use vsvg::{Color, DocumentTrait, LayerTrait, PathTrait};
 use whiskers::prelude::*;
 
 /// Drawing convention: points are drawn as z·100 with `sketch.scale(scale/100)`, so one
@@ -93,7 +93,31 @@ struct SavedParams {
     level_set_color: Option<Color>,
     level_set_opacity: Option<f64>,
     auto_orientation: Option<bool>,
+    view: Option<View>,
+    cmyk_presets: Option<String>,
 }
+
+/// Where the plane lies on the page (scale unchanged).
+#[sketch_widget]
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+enum View {
+    /// 0 at the page centre
+    #[default]
+    Centred,
+    /// The real axis on the bottom edge of the plotting area, 0 in its middle
+    RealAxisAtBottom,
+    /// 0 at the page centre, the real axis on the plotting area's diagonal, from the
+    /// lower left to the upper right
+    RealAxisOnDiagonal,
+}
+
+/// Inks of `cmyk_presets`: layer name and preview colour.
+const INKS: [(&str, Color); 4] = [
+    ("cyan", Color::new(0, 174, 239, 255)),
+    ("magenta", Color::new(236, 0, 140, 255)),
+    ("yellow", Color::new(255, 242, 0, 255)),
+    ("black", Color::new(0, 0, 0, 255)),
+];
 
 // ── Cache key ─────────────────────────────────────────────────────────────────
 
@@ -330,6 +354,14 @@ struct ExternalRaySketch {
     /// Turn the page to portrait or landscape to match the bounding box of J
     auto_orientation: bool,
 
+    /// Position of the plane on the page
+    view: View,
+
+    /// Four presets "cyan, magenta, yellow, black" ("-" leaves an ink out). Only their c,
+    /// denominator and priority angles are used; each is drawn with all other settings
+    /// from here, in its ink on its own layer. Empty: one drawing for c in `line_color`
+    cmyk_presets: String,
+
     save_preset_name: String,
     save_preset: bool,
     load_preset_name: String,
@@ -387,6 +419,18 @@ struct ExternalRaySketch {
     #[skip]
     #[serde(skip)]
     cached_bbox: Option<((f64, f64), (f64, f64, f64, f64))>,
+    /// Per ink: its settings (JSON) and its paths in drawing units (z·100)
+    #[skip]
+    #[serde(skip)]
+    cached_inks: [Option<(String, Vec<vsvg::Path>)>; 4],
+    /// Draw in drawing units: no page, no view, no crop (for `cached_inks`)
+    #[skip]
+    #[serde(skip)]
+    unplaced: bool,
+    /// Why the last CMYK drawing is incomplete
+    #[skip]
+    #[serde(skip)]
+    ink_error: Option<String>,
 }
 
 impl Default for ExternalRaySketch {
@@ -442,6 +486,8 @@ impl Default for ExternalRaySketch {
             level_set_color: Color::DARK_BLUE,
             level_set_opacity: 1.0,
             auto_orientation: false,
+            view: View::Centred,
+            cmyk_presets: String::new(),
             save_preset_name: String::new(),
             save_preset: false,
             load_preset_name: String::new(),
@@ -461,6 +507,9 @@ impl Default for ExternalRaySketch {
             runner_page_at_load: None,
             page_size_now: None,
             cached_bbox: None,
+            cached_inks: Default::default(),
+            unplaced: false,
+            ink_error: None,
         }
     }
 }
@@ -521,6 +570,8 @@ impl ExternalRaySketch {
             level_set_color: Some(self.level_set_color),
             level_set_opacity: Some(self.level_set_opacity),
             auto_orientation: Some(self.auto_orientation),
+            view: Some(self.view),
+            cmyk_presets: Some(self.cmyk_presets.clone()),
         }
     }
 
@@ -576,6 +627,8 @@ impl ExternalRaySketch {
         if let Some(v) = saved.level_set_color { self.level_set_color = v; }
         if let Some(v) = saved.level_set_opacity { self.level_set_opacity = v; }
         if let Some(v) = saved.auto_orientation { self.auto_orientation = v; }
+        if let Some(v) = saved.view { self.view = v; }
+        if let Some(v) = saved.cmyk_presets { self.cmyk_presets = v; }
     }
 
     fn write_preset(&self, name: &str) -> anyhow::Result<()> {
@@ -585,6 +638,80 @@ impl ExternalRaySketch {
     fn read_preset(&mut self, name: &str) -> anyhow::Result<()> {
         let saved: SavedParams = load_preset("rays", name)?;
         self.from_saved_params(saved);
+        Ok(())
+    }
+
+    /// Transform from drawing units (z·100) to the page: scale and `view`.
+    fn place(&self, sketch: &mut Sketch) {
+        if self.unplaced {
+            return;
+        }
+        let (w, h) = (sketch.width(), sketch.height());
+        let (x0, y0, x1, y1) = plotting_area(sketch, self.margin_x_cm, self.margin_y_cm);
+        match self.view {
+            View::Centred => origin_at_page_centre(sketch),
+            View::RealAxisAtBottom => {
+                sketch.translate(w / 2.0, y1);
+            }
+            View::RealAxisOnDiagonal => {
+                // y points down on the page
+                sketch.translate(w / 2.0, h / 2.0).rotate(-(y1 - y0).atan2(x1 - x0));
+            }
+        }
+        sketch.scale(self.scale / 100.0);
+    }
+
+    fn crop(&self, sketch: &mut Sketch) {
+        if !self.unplaced {
+            crop_to_margins(sketch, self.margin_x_cm, self.margin_y_cm);
+        }
+    }
+
+    /// Draw the four presets of `cmyk_presets`, each in its ink on its layer (1–4).
+    fn draw_inks(&mut self, sketch: &mut Sketch, ctx: &mut Context) -> anyhow::Result<()> {
+        let names: Vec<String> = self.cmyk_presets.split(',').map(|n| n.trim().to_string()).collect();
+        anyhow::ensure!(names.len() == INKS.len(), "cmyk_presets: expected four presets, got {}", names.len());
+        self.place(sketch);
+        for (k, (name, (ink, color))) in names.iter().zip(INKS).enumerate() {
+            if name == "-" {
+                continue;
+            }
+            let point: SavedParams = load_preset("rays", name).map_err(|e| anyhow::anyhow!("preset {name}: {e}"))?;
+            ctx.inspect(ink, format!("{name}, c = {} {:+}i", point.c_real.unwrap_or(0.0), point.c_imaginary.unwrap_or(0.0)));
+            let settings = SavedParams {
+                c_real: point.c_real,
+                c_imaginary: point.c_imaginary,
+                denominator: point.denominator,
+                priority_angles: point.priority_angles,
+                line_color: Some(color),
+                level_set_color: Some(color),
+                // not used by an unplaced drawing
+                page_size: None,
+                margin_x_cm: None,
+                margin_y_cm: None,
+                auto_orientation: None,
+                view: None,
+                cmyk_presets: None,
+                ..self.to_saved_params()
+            };
+            let key = serde_json::to_string(&settings)?;
+            if self.cached_inks[k].as_ref().is_none_or(|(k0, _)| *k0 != key) {
+                // the rays take gigabytes: only the drawn paths are kept
+                let mut app = ExternalRaySketch { unplaced: true, ..Default::default() };
+                app.from_saved_params(settings);
+                let mut doc = run_headless(&mut app)?.into_document();
+                let paths = std::mem::take(&mut doc.layers).into_values().flat_map(|l| l.paths).collect();
+                self.cached_inks[k] = Some((key, paths));
+            }
+            let layer = k + 1;
+            sketch.set_layer(layer);
+            sketch.document_mut().get_mut(layer).metadata_mut().name = Some(ink.into());
+            for p in &self.cached_inks[k].as_ref().unwrap().1 {
+                sketch.color(p.metadata().color).stroke_width(p.metadata().stroke_width).add_path(p.data.clone());
+            }
+        }
+        self.crop(sketch);
+        sketch.document_mut().layers.retain(|_, l| !l.paths.is_empty());
         Ok(())
     }
 
@@ -1621,6 +1748,15 @@ impl App for ExternalRaySketch {
         }
         self.page_size_now = sketch.document().metadata().page_size;
 
+        if !self.cmyk_presets.trim().is_empty() {
+            if let Err(e) = self.draw_inks(sketch, ctx) {
+                // while typing in the GUI the list is often incomplete
+                ctx.inspect("cmyk", format!("{e:#}"));
+                self.ink_error = Some(format!("{e:#}"));
+            }
+            return Ok(());
+        }
+
         let level_color = with_opacity(self.level_set_color, self.level_set_opacity);
         let params = self.current_params();
 
@@ -1634,13 +1770,12 @@ impl App for ExternalRaySketch {
             for (k, v) in &self.cached_interior.info {
                 ctx.inspect(k, v);
             }
-            origin_at_page_centre(sketch);
-            sketch.scale(self.scale / 100.0);
+            self.place(sketch);
             self.draw_rays(sketch);
             if !self.cached_interior.level_curves.is_empty() {
                 draw_level_sets(sketch, level_color, &self.cached_interior.level_curves);
             }
-            crop_to_margins(sketch, self.margin_x_cm, self.margin_y_cm);
+            self.crop(sketch);
             return Ok(());
         }
 
@@ -1671,8 +1806,7 @@ impl App for ExternalRaySketch {
             for (k, v) in &self.cached_interior.info {
                 ctx.inspect(k, v);
             }
-            origin_at_page_centre(sketch);
-            sketch.scale(self.scale / 100.0);
+            self.place(sketch);
             self.draw_rays(sketch);
             if !self.cached_interior.level_curves.is_empty() {
                 draw_level_sets(sketch, level_color, &self.cached_interior.level_curves);
@@ -1683,7 +1817,7 @@ impl App for ExternalRaySketch {
                 let dc = &self.cached_density;
                 draw_level_sets(sketch, level_color, &level_sets_of(&dc.levels, &dc.ends(), self.only_closest_level_set, params.density_simplify_units));
             }
-            crop_to_margins(sketch, self.margin_x_cm, self.margin_y_cm);
+            self.crop(sketch);
             return Ok(());
         }
         if needs_recompute || self.cached_set.is_none() {
@@ -1730,8 +1864,7 @@ impl App for ExternalRaySketch {
         }
 
         // ── Drawing ───────────────────────────────────────────────────────────
-        origin_at_page_centre(sketch);
-        sketch.scale(self.scale / 100.0);
+        self.place(sketch);
 
         self.draw_rays(sketch);
 
@@ -1745,7 +1878,7 @@ impl App for ExternalRaySketch {
             draw_level_sets(sketch, level_color, &level_sets_of(&levels, &ends, self.only_closest_level_set, self.simplify_tolerance_mm / mm_per_unit(self.scale)));
         }
 
-        crop_to_margins(sketch, self.margin_x_cm, self.margin_y_cm);
+        self.crop(sketch);
         Ok(())
     }
 }
@@ -2302,12 +2435,23 @@ fn run_headless(app: &mut ExternalRaySketch) -> anyhow::Result<Sketch> {
 /// its caches, so presets for the same c share their rays.
 fn render_preset(app: &mut ExternalRaySketch, name: &str, path: &std::path::Path) -> anyhow::Result<()> {
     app.read_preset(name)?;
+    app.ink_error = None;
     // the runner's page at load, so that the preset's page size holds
     app.runner_page_at_load = Some(PageSize::A5H);
     let sketch = run_headless(app)?;
     // a partial file must not look finished to a later run
     let tmp = path.with_extension("part");
-    sketch.document().to_svg_file(&tmp)?;
+    if let Some(e) = app.ink_error.take() {
+        anyhow::bail!(e);
+    }
+    if app.cmyk_presets.trim().is_empty() {
+        sketch.document().to_svg_file(&tmp)?;
+    } else {
+        // inks are transparent: without this the upper layers would hide the lower ones
+        let svg = sketch.document().to_svg_string()?;
+        const LAYER: &str = "inkscape:groupmode=\"layer\"";
+        std::fs::write(&tmp, svg.replace(LAYER, &format!("{LAYER} style=\"mix-blend-mode:multiply\"")))?;
+    }
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -2333,10 +2477,21 @@ fn render_main(args: &[String]) -> anyhow::Result<()> {
     }
     let dir = dir.ok_or_else(|| anyhow::anyhow!(USAGE))?;
     anyhow::ensure!(!names.is_empty(), USAGE);
-    let path_of = |n: &str| {
-        let sub = if !subfolders { "" } else if n.ends_with("_layer") { "layer" } else { "other" };
-        dir.join(sub).join(format!("{n}.svg"))
-    };
+    let mut subs: HashMap<String, std::path::PathBuf> = HashMap::new();
+    let mut saved: HashMap<String, SavedParams> = HashMap::new();
+    for n in &names {
+        let p: SavedParams = load_preset("rays", n).map_err(|e| anyhow::anyhow!("preset {n}: {e}"))?;
+        let cmyk = p.cmyk_presets.as_ref().is_some_and(|s| !s.trim().is_empty());
+        let style = if cmyk { "cmyk" } else if n.ends_with("_layer") { "layer" } else { "other" };
+        let view = match p.view.unwrap_or_default() {
+            View::Centred => "",
+            View::RealAxisAtBottom => "shift",
+            View::RealAxisOnDiagonal => "rotate",
+        };
+        subs.insert(n.clone(), if subfolders { [view, style].iter().collect() } else { Default::default() });
+        saved.insert(n.clone(), p);
+    }
+    let path_of = |n: &str| dir.join(&subs[n]).join(format!("{n}.svg"));
     for n in &names {
         std::fs::create_dir_all(path_of(n).parent().unwrap())?;
     }
@@ -2345,10 +2500,10 @@ fn render_main(args: &[String]) -> anyhow::Result<()> {
     println!("{} to render, {} already there", names.len(), total - names.len());
     // presets for the same c are drawn by the same app, one after the other
     let mut groups: Vec<Vec<String>> = Vec::new();
-    let mut index: HashMap<(Option<u64>, Option<u64>), usize> = HashMap::new();
+    let mut index: HashMap<(Option<u64>, Option<u64>, String), usize> = HashMap::new();
     for n in names {
-        let p: SavedParams = load_preset("rays", &n).map_err(|e| anyhow::anyhow!("preset {n}: {e}"))?;
-        let key = (p.c_real.map(f64::to_bits), p.c_imaginary.map(f64::to_bits));
+        let p = &saved[&n];
+        let key = (p.c_real.map(f64::to_bits), p.c_imaginary.map(f64::to_bits), p.cmyk_presets.clone().unwrap_or_default());
         let i = *index.entry(key).or_insert_with(|| {
             groups.push(Vec::new());
             groups.len() - 1
@@ -2402,7 +2557,6 @@ fn main() -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vsvg::PathTrait;
 
     /// Every UI parameter (except the preset controls) is saved and restored by a
     /// preset: perturb each one, save, load into a default sketch, compare.
@@ -2418,8 +2572,9 @@ mod tests {
         for c in CONTROLS {
             assert!(fields.remove(c).is_some(), "{c}");
         }
-        for v in fields.values_mut() {
+        for (k, v) in fields.iter_mut() {
             *v = match &*v {
+                _ if k == "view" => serde_json::to_value(View::RealAxisOnDiagonal).unwrap(),
                 Value::Bool(b) => Value::Bool(!*b),
                 Value::String(s) => Value::String(format!("{s}1/7")),
                 Value::Number(n) if n.is_u64() => Value::from(n.as_u64().unwrap() + 3),
@@ -2462,6 +2617,38 @@ mod tests {
             assert_eq!(sketch.document().metadata().page_size, Some(page), "{c:?}");
             let colors: Vec<Color> = sketch.document().layers.values().flat_map(|l| l.paths.iter().map(|p| p.metadata().color)).collect();
             assert!(!colors.is_empty() && colors.iter().all(|&c| c == Color::new(0, 0, 0, 26)));
+        }
+    }
+
+    /// The real axis (here J = [-2, 2] for c = -2, drawn as the curve through the ray
+    /// ends) lies on the bottom edge or on the diagonal, at unchanged scale; CMYK draws
+    /// the same on four layers.
+    #[test]
+    fn views_and_inks() {
+        let mut app = ExternalRaySketch {
+            denominator: 16, c_real: -2.0, c_imaginary: 0.0, scale: 100.0, margin_x_cm: 1.0, margin_y_cm: 2.0,
+            draw_level_sets: true, only_closest_level_set: true, ..Default::default()
+        };
+        let cm = f64::from(1.0 * Unit::Cm);
+        for view in [View::Centred, View::RealAxisAtBottom, View::RealAxisOnDiagonal] {
+            app.view = view;
+            let sketch = run_headless(&mut app).unwrap();
+            let (w, h) = PageSize::A5H.to_pixels();
+            let (a, b) = (w - 2.0 * cm, h - 4.0 * cm);
+            let l = a.hypot(b);
+            let (o, dir) = match view {
+                View::Centred => ((w / 2.0, h / 2.0), (1.0, 0.0)),
+                View::RealAxisAtBottom => ((w / 2.0, h - 2.0 * cm), (1.0, 0.0)),
+                View::RealAxisOnDiagonal => ((w / 2.0, h / 2.0), (a / l, -b / l)),
+            };
+            let area = vsvg::exports::kurbo::Rect::new(cm, 2.0 * cm, w - cm, h - 2.0 * cm).inflate(1e-3, 1e-3);
+            let paths: Vec<_> = sketch.document().layers.values().flat_map(|l| &l.paths).collect();
+            assert!(paths.iter().all(|p| area.union(p.bounds()) == area), "{view:?}");
+            // J: the last path, from -2 to 2
+            let j: Vec<(f64, f64)> = paths.iter().rev().take(1).flat_map(|p| p.data.elements()).filter_map(|e| e.end_point()).map(|p| (p.x, p.y)).collect();
+            let along: Vec<f64> = j.iter().map(|p| (p.0 - o.0) * dir.0 + (p.1 - o.1) * dir.1).collect();
+            assert!(j.iter().all(|p| ((p.0 - o.0) * dir.1 - (p.1 - o.1) * dir.0).abs() < 0.3), "{view:?} {j:?}");
+            assert!((along.iter().cloned().fold(0.0, f64::max) - 200.0).abs() < 0.3, "{view:?} {along:?}");
         }
     }
 

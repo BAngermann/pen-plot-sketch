@@ -262,6 +262,17 @@ changes.
   landscape to match the bounding box of J (from the ends of 2048 rays). If the box is
   square to within 1%, as for c = 0, the page stays as it is. This overrides the
   orientation chosen in the runner panel.
+- **View.** `view` places the plane on the page without changing the scale: `Centred`;
+  `RealAxisAtBottom`, the real axis on the bottom edge of the plotting area (page
+  minus margins), so only the upper half shows; `RealAxisOnDiagonal`, turned so that
+  the real axis runs from its lower left to its upper right corner. The coverage
+  cells turn with the picture, so the rays drawn are the same in all views.
+- **CMYK.** `cmyk_presets` names four presets, "cyan, magenta, yellow, black" (`-`
+  leaves an ink out). Only c, `denominator` and `priority_angles` come from them;
+  each is drawn with all other settings of the sketch, in its ink on its own layer
+  (1–4, named). `max_coverage` counts per ink. `--render` marks the layers to
+  multiply, so inks mix as on paper; the window and SVGs saved from it blend them
+  as opaque paint, which hides lower layers somewhat.
 
 Presets: `rabbit`, `airplane`, `dendrite`, `no_interior`; in density mode inside and
 out, with coverage culling, `filled_rabbit`, `filled_rabbit_2`, `flower`,
@@ -286,10 +297,18 @@ command line, exactly as the sketch draws them:
 cargo run --release --bin rays -- --render cull --subfolders NAME...
 ```
 
-- `--subfolders` sorts `*_layer` presets into `layer/` and all others into `other/`.
+- `--subfolders` sorts CMYK presets into `cmyk/`, `*_layer` presets into `layer/` and
+  all others into `other/`; views other than `Centred` get these inside `shift/`
+  (real axis at the bottom) and `rotate/` (on the diagonal).
 - `--jobs N` presets are drawn at once (default: a quarter of the cores; each
   takes up to 4 GB in density mode). Presets for the same c share their rays.
 - Files that exist are skipped, so an interrupted run can be resumed.
+
+`python3 real_axis_presets.py` writes 100 presets for each of the two views
+(`real_shift_*`, `real_rotate_*`, git-ignored) from the generated `mis_n*_layer`
+presets with real c: 40 single points in grey layers and 60 random CMYK combinations
+of four nearby points, with 1 to 4 rays per cell and ink (`_x1` to `_x4`). `--seed N`
+gives other combinations.
 
 When testing, c = 0 gives the unit circle, c = −0.5 the main cardioid and
 c = −1 the basilica. The default c = i lies on the Mandelbrot boundary, so it
