@@ -268,6 +268,8 @@ out, with coverage culling, `filled_rabbit`, `filled_rabbit_2`, `flower`,
 `flower_stripes`, `Splattered Rabbit` and `layer_example`. The last two are the
 templates of the generated `*_other` and `*_layer` presets (see
 [`pcf_finder`](#pcf_finder-presets-for-post-critically-finite-parameters)).
+All of these have `bisect_all_gaps` and `interior_bisect_all_gaps` on; the generated
+presets have them off.
 
 A `rays` preset stores every parameter, plus the page size and orientation. The
 page size is the runner's setting, and a sketch cannot change it. So a loaded page
@@ -401,11 +403,13 @@ pair only the point with Im c > 0 is kept.
   cargo run --release --bin pcf_finder -- 0,1-6 2-5,1-5 --template layer_example \
     --suffix _layer --denominator 2048 --set auto_orientation=true \
     --set "line_color=$black" --set line_opacity=0.1 \
-    --set "level_set_color=$black" --set level_set_opacity=0.1
+    --set "level_set_color=$black" --set level_set_opacity=0.1 \
+    --set bisect_all_gaps=false --set interior_bisect_all_gaps=false
   cargo run --release --bin pcf_finder -- 0,1-6 2-5,1-5 --template "Splattered Rabbit" \
     --suffix _other --denominator 2048 --set auto_orientation=true \
     --set "line_color=$black" --set line_opacity=1.0 \
-    --set "level_set_color=$black" --set level_set_opacity=1.0
+    --set "level_set_color=$black" --set level_set_opacity=1.0 \
+    --set bisect_all_gaps=false --set interior_bisect_all_gaps=false
   ```
 
   Everything else comes from `--template`. Without one it is left out, and `rays`
