@@ -25,6 +25,7 @@ column links to a sample render collected in [`reference/`](reference/).
 | <a href="reference/modulo_multiplication.svg"><img src="reference/modulo_multiplication.svg" width="300"></a> | [modulo_multiplication](modulo_multiplication/) | vsketch | Times-table / modular-multiplication chord patterns on a circle (cardioids, roses), plus a comparison grid and a Voronoi-of-intersections variant. |
 | <a href="reference/rolling_circles.svg"><img src="reference/rolling_circles.svg" width="300"></a> | [rolling_circles](rolling_circles/) | whiskers (Rust) | Traces the curve of a pen on the last of a chain of circles rolling without slipping — epitrochoids generalised from two circles to N. |
 | <a href="reference/tree-rings.svg"><img src="reference/tree-rings.svg" width="300"></a> | [tree-rings](tree-rings/) | whiskers (Rust) | Grows procedural tree-ring cross-sections via Perlin-modulated growth and relaxation, tiled across a squared dissection of the page. |
+| <a href="reference/asemic-writing.svg"><img src="reference/asemic-writing.svg" width="300"></a> | [asemic-writing](asemic-writing/) | whiskers | Build a library of invented glyphs on a hexagonal grid and join them into words. |
 | <a href="reference/Takagi.svg"><img src="reference/Takagi.svg" width="300"></a> | [Takagi](Takagi/) | vsketch | Draws the Takagi (blancmange) function and variants, one iteration per layer. |
 | <a href="reference/PenLayerTest.svg"><img src="reference/PenLayerTest.svg" width="300"></a> | [PenLayerTest](PenLayerTest/) | vsketch | Draws a grid of overlapping pen swatches to test how different pens (or colours) layer when plotted. |
 | | [ColorSwatch](ColorSwatch/) | vsketch | Three calibration-chart sketches (`single`, `overprint`, `cmyk`) for pens and CMYK / extended-gamut overprints (hatch, crosshatch, stipple, squiggle, error-diffused dashes). Scans are read by `colorcal` to measure pen colours and widths and fit overprint models. |
@@ -58,7 +59,6 @@ Undocumented yet; noted here so they don't get lost.
 
 - **PlotterTest** — vsketch — plotter test sketch.
 - **Random_Takagi** — vsketch — randomised Takagi variant.
-- **asemic-writing** — whiskers (Rust workspace: `asemic-core`, `glyph-editor`, `word-composer`) — generative asemic glyphs / writing.
 - **grid** — Rust library — exhaustive squared-square dissection search (used by `tree-rings` for tiling).
 - **pens** — data — shared vpype / DrawingBot pen-config TOMLs consumed via `penfill.load_pens`; `pens/calibration/` holds measured data written by `colorcal`.
 
